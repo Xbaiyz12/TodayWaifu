@@ -102,16 +102,70 @@ def format_review_target(target: tuple[str, str] | None) -> str:
     return f'{"审核群" if kind == "group" else "审核人"} {target_id}'
 
 
-def review_gate() -> tuple[str, tuple[str, str] | None]:
+def review_bot_key(bot_id: object, bot_self_id: object) -> str:
+    """把「适配器 + 机器人自身账号」拼成审核配置的身份键。
+
+    同一个适配器上可以挂多个号，只按适配器名区分会把它们混成一套配置；而官机与
+    onebot 的平台并不互通——官机发不进 onebot 的群号，onebot 也发不进官机的会话
+    标识，审核目标必须能按机器人分别设置，否则其中一方必然发不出通知。
+    """
+    platform = str(bot_id or '').strip()
+    self_id = str(bot_self_id or '').strip()
+    if not platform:
+        return ''
+    return f'{platform}:{self_id}' if self_id else platform
+
+
+def _review_targets() -> dict[str, str]:
+    raw = str(_cfg('DailyWifeReviewTargets') or '').strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        # 手改进控制台时打错 JSON 不能让上传功能整个挂掉，退化成「没有按机器人配置」
+        logger.warning(f'{LOG_PREFIX} 分机器人审核目标不是合法 JSON，已按未配置处理')
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    targets: dict[str, str] = {}
+    for key, value in data.items():
+        name = str(key or '').strip()
+        text = str(value or '').strip()
+        if name and text:
+            targets[name] = text
+    return targets
+
+
+def _write_review_targets(targets: dict[str, str]) -> None:
+    DailyWifeConfig.set_config(
+        'DailyWifeReviewTargets',
+        json.dumps(targets, ensure_ascii=False, sort_keys=True) if targets else '',
+    )
+
+
+def raw_review_target(bot_key: str = '') -> str:
+    """该机器人实际生效的审核目标配置串：按机器人覆盖优先，全局默认兜底。"""
+    key = str(bot_key or '').strip()
+    if key:
+        override = _review_targets().get(key)
+        if override:
+            return override
+    return str(_cfg('DailyWifeReviewTarget') or '')
+
+
+def review_gate(bot_key: str = '') -> tuple[str, tuple[str, str] | None]:
     """返回 (放行方式, 审核目标)。
 
     - ``('pass', None)``：审核已关闭，上传直接入库（回到旧行为）
     - ``('queue', target)``：需要审核，图片进队列
     - ``('error', None)``：审核开着但没设目标，此时不能入库也不该静默放行
+
+    ``bot_key`` 为空时只看全局目标（兼容旧调用与旧配置）。
     """
     if not _cfg_bool('DailyWifeReviewEnabled', True):
         return 'pass', None
-    target = parse_review_target(_cfg('DailyWifeReviewTarget'))
+    target = parse_review_target(raw_review_target(bot_key))
     if target is None:
         return 'error', None
     return 'queue', target
@@ -361,7 +415,9 @@ async def _submit_to_review(
     # 豁免放在读配置之前：「审核开着但没设目标」只该挡住普通成员，不能连管理员补图一起堵
     if _uploader_exempt(ev):
         return False
-    gate, review_target = review_gate()
+    gate, review_target = review_gate(
+        review_bot_key(getattr(ev, 'bot_id', ''), getattr(ev, 'bot_self_id', ''))
+    )
     if gate == 'pass':
         return False
     if gate == 'error' or review_target is None:
@@ -480,7 +536,11 @@ async def send_review_notice(bot: Bot, item: dict) -> str | None:
     msg_id = await _send_to(bot, item, _notice_text(item), target_type, target_id)
     if not msg_id:
         # 拿不到消息 id 时审核无法继续：审核人引用的是这条消息，没有 id 就认不出引用的是哪次上传
-        return '审核通知发送失败：请确认机器人仍在审核群内；若平台不返回消息ID，则无法按引用审核。'
+        return (
+            '审核通知发送失败：请确认机器人仍在审核群内。\n'
+            '若审核目标属于另一个机器人（例如官机配到了 onebot 的群号），需要在当前机器人所在的群'
+            '发送「设置老婆审核 当前群」，为它单独设置目标。'
+        )
     item['review_msg_id'] = msg_id
     await _update_item(item)
 
@@ -724,9 +784,17 @@ async def review_list(bot: Bot, ev: Event) -> None:
     await _safe_send(bot, '\n'.join(lines))
 
 
-def _save_review_config(raw_target: str) -> None:
+def _save_review_config(raw_target: str, bot_key: str = '') -> None:
     # 设置目标同时打开开关：管理员的意图很明确，不想再让他多敲一条「开启老婆审核」
-    DailyWifeConfig.set_config('DailyWifeReviewTarget', raw_target)
+    key = str(bot_key or '').strip()
+    if key:
+        # 只在当前机器人名下留一份，不去动其它机器人的目标：官机与 onebot 各自能到达的
+        # 会话不同，互相覆盖只会让另一方的审核通知发不出去
+        targets = _review_targets()
+        targets[key] = raw_target
+        _write_review_targets(targets)
+    else:
+        DailyWifeConfig.set_config('DailyWifeReviewTarget', raw_target)
     DailyWifeConfig.set_config('DailyWifeReviewEnabled', True)
 
 
@@ -748,12 +816,16 @@ async def review_set(bot: Bot, ev: Event) -> None:
                 '设置老婆审核 当前群',
             )
 
-    _save_review_config(f'{target[0]}:{target[1]}')
+    _save_review_config(
+        f'{target[0]}:{target[1]}',
+        review_bot_key(getattr(ev, 'bot_id', ''), getattr(ev, 'bot_self_id', '')),
+    )
     await _safe_send(
         bot,
         f'上传审核已开启，目标：{format_review_target(target)}。\n'
         '此后普通成员的上传都会先发到这里审核，回复「同意上传 / 拒绝上传」时需引用审核通知。\n'
-        '主人/超管自己上传免审核，直接入库。',
+        '主人/超管自己上传免审核，直接入库。\n'
+        '（该目标只对当前机器人生效：不同机器人能到达的会话不同，需要在各自群里分别设置）',
     )
 
 
@@ -774,7 +846,8 @@ async def review_disable(bot: Bot, ev: Event) -> None:
 
 @review_admin_sv.on_fullmatch(('开启老婆审核', '开启上传审核'), block=True)
 async def review_enable(bot: Bot, ev: Event) -> None:
-    target = parse_review_target(_cfg('DailyWifeReviewTarget'))
+    bot_key = review_bot_key(getattr(ev, 'bot_id', ''), getattr(ev, 'bot_self_id', ''))
+    target = parse_review_target(raw_review_target(bot_key))
     if target is None:
         DailyWifeConfig.set_config('DailyWifeReviewEnabled', True)
         return await _safe_send(
@@ -789,13 +862,19 @@ async def review_enable(bot: Bot, ev: Event) -> None:
 @review_view_sv.on_fullmatch(('查看老婆审核', '老婆审核', '上传审核设置'), block=True)
 async def review_view(bot: Bot, ev: Event) -> None:
     enabled = _cfg_bool('DailyWifeReviewEnabled', True)
-    target = parse_review_target(_cfg('DailyWifeReviewTarget'))
+    bot_key = review_bot_key(getattr(ev, 'bot_id', ''), getattr(ev, 'bot_self_id', ''))
+    target = parse_review_target(raw_review_target(bot_key))
     items = await pending_items()
     lines = [
         f'上传审核：{"开启" if enabled else "关闭"}',
         f'审核目标：{format_review_target(target)}',
         f'待审核：{len(items)} 条',
     ]
+    # 同平台多号 / 多平台并存时，各机器人能到达的会话不同，这里把兜底值一并说明，
+    # 免得管理员看到「未设置」却以为其它机器人也没配
+    fallback = parse_review_target(_cfg('DailyWifeReviewTarget'))
+    if bot_key and format_review_target(fallback) != format_review_target(target):
+        lines.append(f'（默认目标：{format_review_target(fallback)}，仅对未单独设置的机器人生效）')
     if enabled and target is None:
         lines.append('注意：尚未设置审核目标，上传会被拒绝。')
     lines.append('主人/超管上传的图片不经过审核，直接入库。')

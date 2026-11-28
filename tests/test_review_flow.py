@@ -220,6 +220,50 @@ class ReviewGateTests(unittest.TestCase):
         self.assertEqual(review.review_gate(), ('pass', None))
 
 
+class PerBotReviewTargetTests(unittest.TestCase):
+    """审核目标按机器人分开：官机与 onebot 能到达的会话不同，不能共用一套目标。"""
+
+    def setUp(self) -> None:
+        STATE.cfg = {}
+        STATE.saved_cfg = {}
+
+    def test_bot_key_combines_platform_and_account(self) -> None:
+        self.assertEqual(review.review_bot_key('qq_official', 'SP玄翎'), 'qq_official:SP玄翎')
+        self.assertEqual(review.review_bot_key('onebot', ''), 'onebot')
+        self.assertEqual(review.review_bot_key('', 'x'), '')
+
+    def test_override_wins_and_others_fall_back(self) -> None:
+        STATE.cfg = {
+            'DailyWifeReviewEnabled': True,
+            'DailyWifeReviewTarget': '群:111',
+            'DailyWifeReviewTargets': json.dumps({'qq_official:SP玄翎': '群:222'}),
+        }
+        self.assertEqual(review.review_gate('qq_official:SP玄翎'), ('queue', ('group', '222')))
+        self.assertEqual(review.review_gate('onebot:255602223'), ('queue', ('group', '111')))
+        # 不传 bot_key 时只看全局目标，保持旧调用与旧配置的行为
+        self.assertEqual(review.review_gate(), ('queue', ('group', '111')))
+
+    def test_malformed_map_falls_back_to_default(self) -> None:
+        STATE.cfg = {
+            'DailyWifeReviewEnabled': True,
+            'DailyWifeReviewTarget': '群:111',
+            'DailyWifeReviewTargets': '{not json',
+        }
+        self.assertEqual(review.review_gate('qq_official:SP玄翎'), ('queue', ('group', '111')))
+
+    def test_save_only_touches_current_bot(self) -> None:
+        STATE.cfg = {'DailyWifeReviewTargets': json.dumps({'onebot:1': '群:1'})}
+        review._save_review_config('群:2', 'qq_official:SP玄翎')
+        saved = json.loads(STATE.saved_cfg['DailyWifeReviewTargets'])
+        self.assertEqual(saved, {'onebot:1': '群:1', 'qq_official:SP玄翎': '群:2'})
+        self.assertTrue(STATE.saved_cfg['DailyWifeReviewEnabled'])
+
+    def test_save_without_bot_key_writes_global(self) -> None:
+        review._save_review_config('群:9')
+        self.assertEqual(STATE.saved_cfg['DailyWifeReviewTarget'], '群:9')
+        self.assertNotIn('DailyWifeReviewTargets', STATE.saved_cfg)
+
+
 class ReviewQueueTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = TemporaryDirectory()

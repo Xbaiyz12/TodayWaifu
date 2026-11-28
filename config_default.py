@@ -39,6 +39,13 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
         '留空时上传会被拒绝，直到设置完成。也可在群里发送「设置老婆审核 群 群号」',
         '',
     ),
+    'DailyWifeReviewTargets': GsStrConfig(
+        '分机器人的审核目标（JSON）',
+        '不同机器人能到达的会话不同：官机(QQ官方机器人)发不进 onebot 的群，反之亦然。'
+        '这里按「机器人标识」分别配置，命中时覆盖上面的「审核人或审核群」，未命中则用上面的默认值。'
+        '一般不用手改：在群里对某个机器人发送「设置老婆审核 当前群」会自动写入对应条目',
+        '',
+    ),
     '_DividerImageSource': GsDivider('图片数据源', ''),
     'DailyWifeImageSource': GsStrConfig(
         '图片数据源',
