@@ -10,12 +10,12 @@ from __future__ import annotations
 import random
 
 from .favor import (
-    FavorDefense,
     ROB_FAVOR_LOSS,
     ROB_FAVOR_LOSS_FAILED,
+    FavorDefense,
+    penalize_rob,
     favor_defense,
     get_role_favor,
-    penalize_rob,
 )
 from .points import _add_points, _get_balance, _spend_points
 from .shared import (
@@ -43,11 +43,11 @@ from .shared import (
     _daily_bucket_name,
     _husband_available,
     _daily_context_lock,
-    _is_untouchable_wife,
     _load_daily_context,
     _save_daily_context,
     _save_daily_records,
     _daily_kind_metadata,
+    _is_untouchable_wife,
     _send_daily_result_image,
     _get_event_target_user_id,
     _get_existing_daily_record,

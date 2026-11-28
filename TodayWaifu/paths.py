@@ -27,8 +27,8 @@ from .constants import (
     _now_shanghai,
     _daily_kind_metadata,
 )
-from .role_map_store import migrate_legacy_text_map
 from .custom_targets import custom_role_target
+from .role_map_store import migrate_legacy_text_map
 from .daily_repository import ContextKey
 
 

@@ -12,6 +12,7 @@ import random
 
 from .daily import _build_text
 from .points import _add_points, _get_balance, _spend_points
+from .review import _submit_to_review, move_staged_images
 from .shared import (
     LOG_PREFIX,
     UPLOAD_IMAGE_MAX_BYTES,
@@ -29,8 +30,8 @@ from .shared import (
     _safe_send,
     _wife_state,
     pgr_wife_sv,
-    custom_role_sv,
     _pgr_wife_root,
+    custom_role_sv,
     _record_to_dict,
     image_upload_sv,
     specify_wife_sv,
@@ -51,7 +52,6 @@ from .shared import (
 from .executor import run_blocking
 from .image_input import image_hash_id, collect_image_refs, prepare_upload_image
 from .folder_gallery import find_named_role_directory
-from .review import _submit_to_review, move_staged_images
 
 
 def _unique_pgr_image_path(role_dir: Path, suffix: str, index: int) -> Path:

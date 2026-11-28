@@ -16,6 +16,7 @@ import shutil
 import threading
 
 from .paths import _custom_upload_role_map_path, _custom_upload_role_pile_root
+from .review import _submit_to_review, move_staged_images
 from .shared import (
     LOG_PREFIX,
     IMAGE_EXTENSIONS,
@@ -50,7 +51,6 @@ from .image_input import (
     image_suffix_from_source,
 )
 from .custom_targets import CUSTOM_ROLE_TARGETS, CustomRoleTarget, custom_role_target
-from .review import _submit_to_review, move_staged_images
 
 # 对照表是「读-改-写」：两个上传若都基于同一份快照，后写的会把先写的角色整条覆盖，
 # 表现为「刚创建的角色过一会儿消失了」。命令由事件循环派发，但落盘在专用线程池里执行，

@@ -12,6 +12,7 @@ import json
 import time
 import shutil
 
+from .review import _submit_to_review, move_staged_images
 from .shared import (
     LOG_PREFIX,
     IMAGE_EXTENSIONS,
@@ -61,7 +62,6 @@ from .image_input import (
     image_suffix_from_source,
 )
 from .source_cache import AsyncSourceCache
-from .review import _submit_to_review, move_staged_images
 
 _LOLI_SOURCE_CACHE = AsyncSourceCache[tuple[str, ...]](CACHE_TTL_SECONDS, max_entries=4)
 

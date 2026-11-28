@@ -9,9 +9,9 @@
 # 战双是例外：它早已有自己的图库目录与上传命令，因此「建文件夹」写在 pgr.py 里，
 # 不进目标表——本文件下半部分单独锁定那条链路。
 import ast
-import importlib.util
 import sys
 import unittest
+import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

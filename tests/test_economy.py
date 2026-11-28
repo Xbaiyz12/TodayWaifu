@@ -6,8 +6,8 @@
 
 import ast
 import unittest
-from dataclasses import dataclass
 from pathlib import Path
+from dataclasses import dataclass
 from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
