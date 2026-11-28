@@ -302,6 +302,32 @@ def _cfg_bool(key: str, default: bool = False) -> bool:
     return default
 
 
+def _cfg_int(key: str, default: int = 0, minimum: int = 0) -> int:
+    """读取整数配置，并把结果夹到 >= minimum。
+
+    与 `int(_cfg(key) or default)` 的区别：只有「未设置/空串」才回落默认值，
+    显式填 0 会原样保留。否则「每日积分=0」「抢老婆免费」这类配置改不出来。
+    """
+    value = _cfg(key)
+    if value is None:
+        return default
+    # bool 必须先于 int 判断（bool 是 int 子类），且同样要夹到 minimum：
+    # 否则配置存成 False 时每日上限会变成 0，所有人都抢不了老婆。
+    if isinstance(value, bool):
+        return max(minimum, int(value))
+    if isinstance(value, int):
+        return max(minimum, value)
+    text = str(value).strip()
+    if not text:
+        return default
+    try:
+        return max(minimum, int(float(text)))
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError 覆盖 'inf' / '1e400' 这类写坏的数值：配置有问题时回落默认，
+        # 不能让异常冒到命令处理链把整条指令打挂。
+        return default
+
+
 def _cfg_probability(key: str, default: float = 0.0) -> float:
     """读取概率配置并夹取到 [0, 1]。
 

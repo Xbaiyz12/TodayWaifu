@@ -25,8 +25,10 @@ _DAILY_REWARD_BUCKET = 'daily_rewards'
 _FAVOR_KINDS = ('wife', 'husband', 'pgr', 'nte')
 
 
-def _reward_key(ev: Event) -> str:
-    return _user_key(ev)
+def _reward_key(ev: Event, kind: str) -> str:
+    # 按「条目类型 + 用户」去重：四类带角色名的抽取各自发一次，互不挤占。
+    # 与 _rob_attempt_key 同风格，避免不同类型共用一个键。
+    return f'{kind}:{_user_key(ev)}'
 
 
 async def _grant_daily_reward(ev: Event, kind: str, role_name: str) -> tuple[int, int]:
@@ -37,7 +39,7 @@ async def _grant_daily_reward(ev: Event, kind: str, role_name: str) -> tuple[int
     """
     if not economy_enabled():
         return 0, 0
-    key = _reward_key(ev)
+    key = _reward_key(ev, kind)
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         bucket = context.setdefault(_DAILY_REWARD_BUCKET, {})
@@ -54,7 +56,11 @@ async def _grant_daily_reward(ev: Event, kind: str, role_name: str) -> tuple[int
 
     favor = 0
     if kind in _FAVOR_KINDS and role_name:
-        favor = await reward_daily_favor(ev.user_id, ev.bot_id, role_name)
+        try:
+            favor = await reward_daily_favor(ev.user_id, ev.bot_id, role_name)
+        except (RuntimeError, OSError, ValueError) as exc:
+            # 好感度写失败不能连累出图：只记日志，积分已到账就不再回滚整份奖励
+            logger.warning(f'{LOG_PREFIX} 好感度发放失败 user={ev.user_id} role={role_name}: {exc!r}')
 
     logger.info(
         f'{LOG_PREFIX} 用户 {ev.user_id} 今日首次 {kind} 发放积分 {points}、好感度 {favor}'

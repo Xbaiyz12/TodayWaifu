@@ -85,6 +85,7 @@ from .shared import (
     _get_other_daily_wife_name,
     _send_marry_member_result_image,
 )
+from .constants import _cfg_int
 from .daily_reward import _daily_reward_text
 
 
@@ -356,7 +357,7 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
     # 指定老婆积分消耗：主人名单免费，其余用户消耗 DailyWifeSpecifyCost（缺省 100）。
     # 扣费必须排在校验之后（角色存在、未持有老婆、候选可用），否则输入错误也会白扣。
     try:
-        _SPECIFY_COST = max(0, int(_cfg('DailyWifeSpecifyCost') or 100))
+        _SPECIFY_COST = _cfg_int('DailyWifeSpecifyCost', 100)
     except (TypeError, ValueError):
         _SPECIFY_COST = 100
     specify_charged = False

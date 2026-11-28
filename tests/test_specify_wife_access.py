@@ -111,6 +111,7 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
             '_is_master': lambda ev: False,
             '_is_specify_free': lambda ev: False,
             '_cfg': lambda key: None,
+            '_cfg_int': lambda key, default=0, minimum=0: default,
             '_get_balance': AsyncMock(return_value=1000),
             '_spend_points': AsyncMock(return_value=True),
             '_add_points': AsyncMock(),

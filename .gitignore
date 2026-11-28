@@ -4,6 +4,7 @@ __pycache__/
 
 # 虚拟环境与工具缓存
 .venv/
+uv.lock
 .ruff_cache/
 .pytest_cache/
 .mypy_cache/

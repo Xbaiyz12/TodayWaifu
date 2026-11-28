@@ -27,6 +27,7 @@ from .constants import (
     LOG_PREFIX,
     IMAGE_ACQUIRE_TIMEOUT_SECONDS,
     _cfg,
+    _cfg_int,
     _daily_item_title,
 )
 from .file_cache import read_file_bytes_cached
@@ -139,7 +140,7 @@ def _encode_base64_ref(data: bytes) -> str:
 
 
 def _shrink_limit_bytes() -> int:
-    return int(_cfg('DailyWifeImageMaxSizeMB') or 0) * 1024 * 1024
+    return _cfg_int('DailyWifeImageMaxSizeMB', 0) * 1024 * 1024
 
 
 def _shrink_image_sync(image: bytes | bytearray) -> bytes:

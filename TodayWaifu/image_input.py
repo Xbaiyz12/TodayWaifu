@@ -8,7 +8,6 @@ from typing import Protocol, runtime_checkable
 from pathlib import Path
 from http.client import HTTPResponse
 from urllib.error import URLError, HTTPError
-from urllib.parse import urlparse
 from urllib.request import Request, ProxyHandler, build_opener
 from urllib.response import addinfourl
 
@@ -54,18 +53,6 @@ def collect_image_refs(event: ImageBearingEvent) -> tuple[str, ...]:
     if isinstance(image, str) and image.strip():
         refs.append(image.strip())
     return tuple(dict.fromkeys(refs))
-
-
-def image_suffix_from_source(source: str) -> str:
-    # 仅信任来源声明的后缀，且限定在 IMAGE_EXTENSIONS 白名单内：该函数的用途是
-    # 在真正读取字节之前给出候选后缀，因此无法验证内容，只能用于命名等非安全场景。
-    # 不在白名单内的后缀返回空串，交由调用方回退到内容探测，避免写出无法解码的文件。
-    text = str(source or '').strip()
-    if text.startswith('link://'):
-        text = text[7:]
-    path_text = urlparse(text).path if text.startswith(('http://', 'https://')) else text
-    suffix = Path(path_text.split('?', 1)[0]).suffix.lower()
-    return suffix if suffix in IMAGE_EXTENSIONS else ''
 
 
 # Bound decompressed work as well as transport bytes, including animated images.

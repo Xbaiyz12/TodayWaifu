@@ -26,7 +26,7 @@ from .shared import (
     _load_daily_context,
     _save_daily_records,
 )
-from .constants import _cfg
+from .constants import _cfg_int
 
 # 同一语义提供多组命令写法：各平台用户习惯不同（「离婚」「和老婆离婚」「今日老婆离婚」
 # 都在实际使用中出现），全部列入匹配集合，避免用户因措辞差异而收不到响应。
@@ -317,7 +317,7 @@ _REROLL_COST = 10
 def _reroll_cost() -> int:
     """换老婆消耗；非法配置回落到 _REROLL_COST。"""
     try:
-        return max(0, int(_cfg('DailyWifeRerollCost') or _REROLL_COST))
+        return _cfg_int('DailyWifeRerollCost', _REROLL_COST)
     except (TypeError, ValueError):
         return _REROLL_COST
 

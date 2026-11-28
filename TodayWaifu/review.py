@@ -397,7 +397,13 @@ async def enqueue_upload(
         'review_type': review_target[0],
         'review_id': review_target[1],
     }
-    await _append_item(item)
+    try:
+        await _append_item(item)
+    except OSError as exc:
+        # 队列写不进去时必须清掉刚暂存的图片：_prune 只遍历 items，孤儿目录永远扫不到
+        logger.warning(f'{LOG_PREFIX} 待审队列写入失败，回滚暂存目录 {pending_dir}: {exc}')
+        await run_blocking(_remove_pending_dir, item_id)
+        return None, '上传排队失败：请检查插件数据目录的写入权限与磁盘剩余空间。', failed, shrunk
     return item, None, failed, shrunk
 
 

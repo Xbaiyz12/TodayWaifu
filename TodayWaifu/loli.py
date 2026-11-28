@@ -59,7 +59,6 @@ from .image_input import (
     image_hash_id,
     collect_image_refs,
     prepare_upload_image,
-    image_suffix_from_source,
 )
 from .source_cache import AsyncSourceCache
 
@@ -130,11 +129,6 @@ def _loli_upload_refs(ev: Event) -> tuple[str, ...]:
     return collect_image_refs(ev)
 
 
-def _image_suffix_from_source(source: str) -> str:
-    # 转发：后缀推断需覆盖 URL、base64 与本地路径三类来源，实现留在 image_input
-    return image_suffix_from_source(source)
-
-
 def _read_loli_image_bytes(source: str) -> tuple[bytes, str, bool] | None:
     # 与老婆/老公上传同一口径：引用消息带的是原图（常见 20MB+），超限时重编码而不是拒收。
     # 第三项表示是否压缩过，由调用方决定是否记日志。
@@ -163,7 +157,12 @@ def _save_loli_image(source: str, index: int) -> Path | None:
     root = _loli_image_root()
     root.mkdir(parents=True, exist_ok=True)
     path = _unique_loli_path(root, suffix, index)
-    path.write_bytes(data)
+    try:
+        path.write_bytes(data)
+    except OSError as exc:
+        # 单张失败不计入成功：抛出会让整批中断，新图片的缓存失效也就不会执行
+        logger.warning(f'{LOG_PREFIX} 萝莉图片写入失败 {path}: {exc}')
+        return None
     # 落盘后立即失效路径缓存：否则新图片在 TTL 内不可见，用户会误判上传失败
     _invalidate_loli_paths_cache()
     return path

@@ -7,22 +7,34 @@
 
 from __future__ import annotations
 
-from .constants import _cfg
+from sqlalchemy.exc import SQLAlchemyError
+
+from gsuid_core.logger import logger
+from gsuid_core.utils.database.write_gate import WriteGateTimeout
+from gsuid_core.utils.database.base_models import DatabaseWriteTimeout
+
+from .constants import _cfg_int, _cfg_bool
 from .economy_models import DailyWifePoints
 
 # 每日首次有效指令发放的积分（配置项，缺省 20）。
 DAILY_WIFE_POINTS = 20
 
+LOG_PREFIX = '[鸣潮今日老婆]'
+
 
 def economy_enabled() -> bool:
-    """好感度与积分总开关；关闭后不发放、不扣费、好感度不参与判定。"""
-    return bool(_cfg('DailyWifeEconomyEnabled') is not False)
+    """好感度与积分总开关；关闭后不发放、不扣费、好感度不参与判定。
+
+    必须走 _cfg_bool：控制台文本框可能存成字符串 "false"/"0"/"关闭"，
+    只比对 `is not False` 会让这些写法失效，开关实际关不掉。
+    """
+    return _cfg_bool('DailyWifeEconomyEnabled', True)
 
 
 def daily_points() -> int:
     """每日发放积分值；非法配置回落缺省值。"""
     try:
-        return max(0, int(_cfg('DailyWifeDailyPoints') or DAILY_WIFE_POINTS))
+        return _cfg_int('DailyWifeDailyPoints', DAILY_WIFE_POINTS)
     except (TypeError, ValueError):
         return DAILY_WIFE_POINTS
 
@@ -45,11 +57,9 @@ async def _add_points(user_id: str, bot_id: str, amount: int) -> bool:
     返回布尔值而不是静默吞掉失败：领取每日奖励这类「先记账、后发币」的流程必须
     知道发币有没有成功，否则标记留下、积分没到，用户当天再也领不到。
     """
-    from gsuid_core.logger import logger
-
     try:
         await DailyWifePoints.add_points(user_id, bot_id, amount)
-    except Exception as exc:
-        logger.warning(f'[TodayWaifu] 积分变更失败 user={user_id} amount={amount}: {exc!r}')
+    except (SQLAlchemyError, DatabaseWriteTimeout, WriteGateTimeout, RuntimeError, OSError, ValueError) as exc:
+        logger.warning(f'{LOG_PREFIX} 积分变更失败 user={user_id} amount={amount}: {exc!r}')
         return False
     return True

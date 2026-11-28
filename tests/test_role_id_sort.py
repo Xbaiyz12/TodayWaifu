@@ -58,9 +58,26 @@ class RoleIdSortTests(unittest.TestCase):
         self.assertEqual(lookup(role_map, '散华'), ('1', '2', 'zz'))
 
 
+# 模块级常量：注入命名空间与测试抛出的必须是同一个类对象，否则 except 匹配不上
+_SQLALCHEMY_ERROR = type('SQLAlchemyError', (Exception,), {})
+_DB_WRITE_TIMEOUT = type('DatabaseWriteTimeout', (Exception,), {})
+_WRITE_GATE_TIMEOUT = type('WriteGateTimeout', (Exception,), {})
+
+
 class AddPointsResultTests(unittest.TestCase):
     def _load(self, model) -> object:
-        return _extract_function(POINTS_PATH, '_add_points', {'DailyWifePoints': model})
+        return _extract_function(
+            POINTS_PATH,
+            '_add_points',
+            {
+                'DailyWifePoints': model,
+                'logger': type('L', (), {'warning': staticmethod(lambda _m: None)})(),
+                'LOG_PREFIX': '[test]',
+                'SQLAlchemyError': _SQLALCHEMY_ERROR,
+                'DatabaseWriteTimeout': _DB_WRITE_TIMEOUT,
+                'WriteGateTimeout': _WRITE_GATE_TIMEOUT,
+            },
+        )
 
     def test_returns_true_when_write_succeeds(self) -> None:
         class _Model:
@@ -76,6 +93,23 @@ class AddPointsResultTests(unittest.TestCase):
             @staticmethod
             async def add_points(*_args: object) -> int:
                 raise RuntimeError('db down')
+
+        self.assertFalse(self._run(self._load(_Model), 20))
+
+    def test_returns_false_on_database_error(self) -> None:
+        # SQLAlchemyError 直接继承 Exception，窄三元组接不住，必须显式列入
+        class _Model:
+            @staticmethod
+            async def add_points(*_args: object) -> int:
+                raise _SQLALCHEMY_ERROR('db down')
+
+        self.assertFalse(self._run(self._load(_Model), 20))
+
+    def test_returns_false_on_write_timeout(self) -> None:
+        class _Model:
+            @staticmethod
+            async def add_points(*_args: object) -> int:
+                raise _DB_WRITE_TIMEOUT('gate timeout')
 
         self.assertFalse(self._run(self._load(_Model), 20))
 

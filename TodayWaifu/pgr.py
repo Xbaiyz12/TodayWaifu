@@ -21,7 +21,6 @@ from .shared import (
     Event,
     WifeRecord,
     RoleCandidate,
-    _cfg,
     logger,
     _cfg_bool,
     _user_key,
@@ -50,6 +49,7 @@ from .shared import (
     _invalidate_candidate_cache,
 )
 from .executor import run_blocking
+from .constants import _cfg_int
 from .image_input import image_hash_id, collect_image_refs, prepare_upload_image
 from .folder_gallery import find_named_role_directory
 
@@ -76,8 +76,14 @@ def _save_pgr_image(role_dir: Path, source: str, index: int) -> tuple[Path, bool
     if shrunk:
         logger.info(f'{LOG_PREFIX} 战双原图超限，已压缩后保存: {len(data)} 字节 -> {suffix}')
     path = _unique_pgr_image_path(role_dir, suffix, index)
-    path.write_bytes(data)
-    return path
+    try:
+        path.write_bytes(data)
+    except OSError as exc:
+        # 单张写盘失败只算这张失败：抛出去会让整批中断，且调用方的缓存失效语句被执行不到
+        logger.warning(f'{LOG_PREFIX} 战双图片写入失败 {path}: {exc}')
+        return None
+    # 与类型标注一致地返回 (路径, 是否压缩)：调用方据此统计「原图较大已压缩」的张数
+    return path, shrunk
 
 
 async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
@@ -326,7 +332,7 @@ async def _send_daily_pgr_wife(
 
     specified_role: RoleCandidate | None = None
     try:
-        specify_cost = max(0, int(_cfg('DailyWifeSpecifyCost') or 100))
+        specify_cost = _cfg_int('DailyWifeSpecifyCost', 100)
     except (TypeError, ValueError):
         specify_cost = 100
     specify_charged = False

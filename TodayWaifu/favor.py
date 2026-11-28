@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .constants import _cfg
+from .constants import _cfg_int
 from .economy_models import DEFAULT_FAVOR, DailyWifeFavor
 
 # 好感度基准值：这一档不加不减。所有角色对所有人默认就是它（见 economy_models.DEFAULT_FAVOR）。
@@ -118,7 +118,7 @@ def favor_defense(favor: int) -> FavorDefense:
 def daily_favor_gain() -> int:
     """每日发放好感度值；非法配置回落缺省值。"""
     try:
-        return max(0, int(_cfg('DailyWifeDailyFavor') or DAILY_FAVOR_GAIN))
+        return _cfg_int('DailyWifeDailyFavor', DAILY_FAVOR_GAIN)
     except (TypeError, ValueError):
         return DAILY_FAVOR_GAIN
 

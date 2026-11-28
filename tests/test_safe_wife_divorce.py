@@ -134,6 +134,7 @@ class SafeWifeDivorceTests(unittest.IsolatedAsyncioTestCase):
                 '_is_master': lambda ev: False,
                 '_cfg_bool': lambda key, default: False,
                 '_cfg': lambda key: None,
+                '_cfg_int': lambda key, default=0, minimum=0: default,
                 '_daily_reward_text': AsyncMock(return_value=''),
                 '_is_specify_free': lambda ev: False,
                 '_normalize_role_name': lambda name: name,

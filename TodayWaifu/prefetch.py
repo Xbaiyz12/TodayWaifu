@@ -29,6 +29,7 @@ from .constants import (
     PREFETCH_STATE_FILE_NAME,
     PREFETCH_STARTUP_DELAY_SECONDS,
     PREFETCH_DOWNLOAD_INTERVAL_SECONDS,
+    _cfg_int,
     _cfg_bool,
     _image_source,
     _now_shanghai,
@@ -146,15 +147,6 @@ def _prefetch_modes() -> tuple[str, ...]:
     if _cfg_bool('DailyWifePgrEnabled', False):
         modes.append('pgr')
     return tuple(modes)
-
-
-def _cfg_int(key: str, default: int) -> int:
-    from .constants import _cfg
-
-    try:
-        return int(_cfg(key))
-    except (TypeError, ValueError):
-        return default
 
 
 def in_prefetch_window(now: datetime | None = None) -> bool:

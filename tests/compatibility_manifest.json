@@ -766,22 +766,22 @@
     {
       "file": "TodayWaifu/rob.py",
       "function": "rob_retry_wife_prefix",
-      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['wife'], block=True, to_ai='消耗积分绕过当日次数限制再抢一次老婆。\\n    当用户说“再抢老婆”“重新抢老婆”时调用。\\n\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老婆'], aliases=['今日老婆·再抢老婆'])"
+      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['wife'], block=True, to_ai='消耗积分再抢一次老婆（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢老婆”“重新抢老婆”时调用。\\n\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老婆'], aliases=['今日老婆·再抢老婆'])"
     },
     {
       "file": "TodayWaifu/rob.py",
       "function": "rob_retry_husband_prefix",
-      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['husband'], block=True, to_ai='消耗积分绕过当日次数限制再抢一次老公。\\n    当用户说“再抢老公”“重新抢老公”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老公'], aliases=['今日老婆·再抢老公'])"
+      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['husband'], block=True, to_ai='消耗积分再抢一次老公（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢老公”“重新抢老公”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老公'], aliases=['今日老婆·再抢老公'])"
     },
     {
       "file": "TodayWaifu/rob.py",
       "function": "rob_retry_loli_prefix",
-      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['loli'], block=True, to_ai='消耗积分绕过当日次数限制再抢一次萝莉。\\n    当用户说“再抢萝莉”“重新抢萝莉”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日萝莉'], aliases=['今日老婆·再抢萝莉'])"
+      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['loli'], block=True, to_ai='消耗积分再抢一次萝莉（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢萝莉”“重新抢萝莉”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日萝莉'], aliases=['今日老婆·再抢萝莉'])"
     },
     {
       "file": "TodayWaifu/rob.py",
       "function": "rob_retry_shota_prefix",
-      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['shota'], block=True, to_ai='消耗积分绕过当日次数限制再抢一次正太。\\n    当用户说“再抢正太”“重新抢正太”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日正太'], aliases=['今日老婆·再抢正太'])"
+      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['shota'], block=True, to_ai='消耗积分再抢一次正太（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢正太”“重新抢正太”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日正太'], aliases=['今日老婆·再抢正太'])"
     },
     {
       "file": "TodayWaifu/rob.py",

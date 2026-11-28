@@ -48,7 +48,6 @@ from .image_input import (
     image_hash_id,
     collect_image_refs,
     prepare_upload_image,
-    image_suffix_from_source,
 )
 from .custom_targets import CUSTOM_ROLE_TARGETS, CustomRoleTarget, custom_role_target
 
@@ -175,10 +174,6 @@ def _upload_image_refs(ev: Event) -> tuple[str, ...]:
     # 转发而非直接调用：消息中可能同时含图片、表情与文本，抽取策略属于输入解析模块的职责，
     # 本模块只消费结果，便于该策略独立测试。
     return collect_image_refs(ev)
-
-
-def _image_suffix_from_source(source: str) -> str:
-    return image_suffix_from_source(source)
 
 
 def _read_upload_image_bytes(source: str) -> tuple[bytes, str, bool] | None:
@@ -395,7 +390,12 @@ def _save_upload_image_ref(role_dir: Path, role_id: str, source: str, index: int
     # 目录按需创建：角色可能由上传命令自动创建，此时目录状态不由调用方保证。
     role_dir.mkdir(parents=True, exist_ok=True)
     path = _unique_upload_image_path(role_dir, role_id, suffix, index)
-    path.write_bytes(data)
+    try:
+        path.write_bytes(data)
+    except OSError as exc:
+        # 单张失败只算这张：抛出会让整批中断，且「表里已有角色、目录却半空」的状态无人回收
+        logger.warning(f'{LOG_PREFIX} 自定义角色图片写入失败 {path}: {exc}')
+        return None
     return path, shrunk
 
 

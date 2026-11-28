@@ -10,6 +10,7 @@ from __future__ import annotations
 import random
 
 from .favor import (
+    FAVOR_BASELINE,
     ROB_FAVOR_LOSS,
     ROB_FAVOR_LOSS_FAILED,
     FavorDefense,
@@ -53,6 +54,7 @@ from .shared import (
     _get_existing_daily_record,
 )
 from .payloads import RoleRecordValue
+from .constants import _cfg_int
 
 
 def _rob_enabled(kind: str) -> bool:
@@ -327,8 +329,9 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
             # 萝莉/正太没有具体角色，也就没有好感度：defense 保持 None，不加任何修正。
             defense: FavorDefense | None = None
             if kind in ('wife', 'husband'):
-                # 锁外预读的好感度只对同一个角色有效：记录在等待期间换了人就按 0 处理
-                favor = pre_favor if locked_source.name == pre_role_name else 0
+                # 锁外预读的好感度只对同一个角色有效：等待期间换了人就按基线处理，
+                # 传 0 会落到最低档、把成功率反而抬高 20%，与「无信息」的本意相反。
+                favor = pre_favor if locked_source.name == pre_role_name else FAVOR_BASELINE
                 defense = favor_defense(favor)
                 failed_defense = defense
                 failed_role_name = locked_source.name
@@ -525,7 +528,7 @@ async def rob_shota_at(bot: Bot, ev: Event) -> None:
     await _send_rob_daily(bot, ev, 'shota')
 
 
-# ── 积分重试（绕过当日次数） ─────────────────────────────────────────────────
+# ── 积分抢夺（第 2 次起消耗积分，不突破每日次数上限） ────────────────────────
 
 # 缺省单次消耗；实际取值由配置 DailyWifeRobCost 决定。
 _ROB_RETRY_COST = 10
@@ -534,7 +537,7 @@ _ROB_RETRY_COST = 10
 def _rob_daily_limit() -> int:
     """每天最多抢几次；非法配置回落到 3。"""
     try:
-        return max(1, int(_cfg('DailyWifeRobDailyLimit') or 3))
+        return _cfg_int('DailyWifeRobDailyLimit', 3, minimum=1)
     except (TypeError, ValueError):
         return 3
 
@@ -542,7 +545,7 @@ def _rob_daily_limit() -> int:
 def _rob_cost() -> int:
     """第 2 次起的单次消耗；非法配置回落到 _ROB_RETRY_COST。"""
     try:
-        return max(0, int(_cfg('DailyWifeRobCost') or _ROB_RETRY_COST))
+        return _cfg_int('DailyWifeRobCost', _ROB_RETRY_COST)
     except (TypeError, ValueError):
         return _ROB_RETRY_COST
 
@@ -675,7 +678,7 @@ async def rob_retry_shota(bot: Bot, ev: Event) -> None:
 @rob_sv.on_prefix(
     ROB_RETRY_COMMANDS['wife'],
     block=True,
-    to_ai="""消耗积分绕过当日次数限制再抢一次老婆。
+    to_ai="""消耗积分再抢一次老婆（消耗积分再抢，仍受当日抢夺次数上限约束）。
     当用户说“再抢老婆”“重新抢老婆”时调用。
 
     Args:
@@ -691,7 +694,7 @@ async def rob_retry_wife_prefix(bot: Bot, ev: Event) -> None:
 @rob_sv.on_prefix(
     ROB_RETRY_COMMANDS['husband'],
     block=True,
-    to_ai="""消耗积分绕过当日次数限制再抢一次老公。
+    to_ai="""消耗积分再抢一次老公（消耗积分再抢，仍受当日抢夺次数上限约束）。
     当用户说“再抢老公”“重新抢老公”时调用。
     Args:
         text: 目标用户，通常是 @用户 或用户 ID。
@@ -706,7 +709,7 @@ async def rob_retry_husband_prefix(bot: Bot, ev: Event) -> None:
 @rob_sv.on_prefix(
     ROB_RETRY_COMMANDS['loli'],
     block=True,
-    to_ai="""消耗积分绕过当日次数限制再抢一次萝莉。
+    to_ai="""消耗积分再抢一次萝莉（消耗积分再抢，仍受当日抢夺次数上限约束）。
     当用户说“再抢萝莉”“重新抢萝莉”时调用。
     Args:
         text: 目标用户，通常是 @用户 或用户 ID。
@@ -721,7 +724,7 @@ async def rob_retry_loli_prefix(bot: Bot, ev: Event) -> None:
 @rob_sv.on_prefix(
     ROB_RETRY_COMMANDS['shota'],
     block=True,
-    to_ai="""消耗积分绕过当日次数限制再抢一次正太。
+    to_ai="""消耗积分再抢一次正太（消耗积分再抢，仍受当日抢夺次数上限约束）。
     当用户说“再抢正太”“重新抢正太”时调用。
     Args:
         text: 目标用户，通常是 @用户 或用户 ID。
