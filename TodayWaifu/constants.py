@@ -389,9 +389,11 @@ def _daily_bucket_name(kind: str) -> str:
     return _daily_kind_metadata(kind).bucket
 
 
-DAILY_WIFE_KINDS = ('wife', 'nte', 'pgr')
+# 老婆池：跨池互斥只在这些功能之间生效——同一个人一天只能持有一个「今日老婆」。
+# 终末地与白银之城同样属于老婆池，否则用户能同时持有四个老婆，与「不要贪心」的提示自相矛盾。
+DAILY_WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
 
 
 # 参与每日记录清理与状态聚合的完整功能集合。此处为显式枚举而非动态推导，
 # 因为新功能若未登记便不会进入清理范围，会造成记录无界增长。
-ALL_DAILY_RECORD_KINDS = ('wife', 'nte', 'pgr', 'husband', 'loli', 'shota', 'normal')
+ALL_DAILY_RECORD_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver', 'husband', 'loli', 'shota', 'normal')

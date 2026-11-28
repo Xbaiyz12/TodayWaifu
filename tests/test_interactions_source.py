@@ -30,7 +30,7 @@ class InteractionConfigSourceTests(unittest.TestCase):
         ):
             self.assertIn(key, config_source)
             self.assertIn(key, help_source)
-        self.assertIn("DailyWifeShowConfig = StringConfig(", daily_config_source)
+        self.assertIn('DailyWifeShowConfig = StringConfig(', daily_config_source)
         self.assertIn("'今日老婆外观配置'", daily_config_source)
         self.assertIn('column=column', help_source)
 
@@ -70,8 +70,14 @@ class InteractionSourceTests(unittest.TestCase):
         for word in ('抢老公', '抢今日老公', '抢萝莉', '抢今日萝莉'):
             self.assertIn(word, rob_source)
         for word in (
-            '送老公', '送今日老公', '同意送老公', '拒绝送老公',
-            '送萝莉', '送今日萝莉', '同意送萝莉', '拒绝送萝莉',
+            '送老公',
+            '送今日老公',
+            '同意送老公',
+            '拒绝送老公',
+            '送萝莉',
+            '送今日萝莉',
+            '同意送萝莉',
+            '拒绝送萝莉',
         ):
             self.assertIn(word, gift_source)
         for word in ('接受老婆赠送', '拒绝老婆赠送', '接受老公赠送', '拒绝老公赠送', '接受萝莉赠送', '拒绝萝莉赠送'):
@@ -127,11 +133,39 @@ class InteractionSourceTests(unittest.TestCase):
     def test_natural_command_aliases_are_registered(self) -> None:
         # 自定义角色与萝莉图片管理各有一组口语化别名，帮助图另需登记入口命令；
         # 别名与帮助文案不同步时，用户无法从帮助中得知可用说法。
+        #
+        # 五套游戏的自定义指令词改由 custom_targets 统一生成（手写五遍极易写出互相遮蔽
+        # 的前缀），因此「别名存在」的断言对象也一分为二：指令模板在 custom_targets，
+        # 绑定动作在 custom_role。
+        targets_source = (ROOT / 'TodayWaifu' / 'custom_targets.py').read_text(encoding='utf-8')
         custom_source = (ROOT / 'TodayWaifu' / 'custom_role.py').read_text(encoding='utf-8')
         loli_source = (ROOT / 'TodayWaifu' / 'loli.py').read_text(encoding='utf-8')
         help_source = (ROOT / 'TodayWaifu' / 'help.py').read_text(encoding='utf-8')
-        for word in ('创建老婆', '上传老婆图片', '查看老婆图片', '删除老婆图片', '确认删除老婆', '取消删除老婆'):
-            self.assertIn(word, custom_source)
+        for template in (
+            "f'创建{head}'",
+            "f'上传{head}图片'",
+            "f'查看{head}图片'",
+            "f'删除{head}图片'",
+            "f'确认删除{head}'",
+            "f'取消删除{head}'",
+        ):
+            self.assertIn(template, targets_source)
+        # 鸣潮已改为带游戏前缀（「创建鸣潮老婆」）。旧的无前缀写法必须继续登记在
+        # legacy_commands 里，否则老用户升级后「创建老婆」会突然失效——这条边界比
+        # 「新词存在」更容易在后续重构中被悄悄破坏。
+        self.assertIn("keyword='鸣潮'", targets_source)
+        self.assertIn('legacy_commands=', targets_source)
+        for legacy in ("'创建老婆'", "'上传老婆图片'", "'删除老婆图片'"):
+            self.assertIn(legacy, targets_source)
+        for attr in (
+            'target.create_words',
+            'target.upload_words',
+            'target.list_words',
+            'target.delete_image_words',
+            'target.confirm_words',
+            'target.cancel_words',
+        ):
+            self.assertIn(attr, custom_source)
         for word in ('上传萝莉图片', '查看萝莉图片'):
             self.assertIn(word, loli_source)
         self.assertIn('老婆帮助', help_source)
@@ -147,7 +181,6 @@ class InteractionSourceTests(unittest.TestCase):
         self.assertIn('ALL_DAILY_RECORD_KINDS', daily_store_source)
         self.assertIn("context['safe_wives']", daily_store_source)
         self.assertIn("record['divorced'] = True", divorce_source)
-
 
     def test_rob_rejects_when_robber_already_has_active_item(self) -> None:
         # 已有占用对象时抢必须被拒绝，否则同一用户会同时持有两条当日记录，

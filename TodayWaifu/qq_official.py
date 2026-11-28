@@ -19,6 +19,7 @@ Markdown 语法与图片上传协议由 ``qqbot-md-sdk``（``qgbot``）实现，
 2. 上传与解码是阻塞 IO / CPU 工作，必须经 ``run_blocking`` 投递到插件自有线程池，
    不得在事件循环上执行。
 """
+
 from __future__ import annotations
 
 import re
@@ -27,7 +28,7 @@ from io import BytesIO
 from uuid import uuid4
 from typing import Union, Callable, Awaitable
 from urllib.error import URLError, HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from PIL import Image
 from qgbot import md as qmd
@@ -36,6 +37,7 @@ from gsuid_core.bot import Bot
 from gsuid_core.logger import logger
 from gsuid_core.segment import MessageSegment
 
+from .net import _open_direct
 from .executor import run_blocking
 from .payloads import ConfigValue
 from .constants import LOG_PREFIX, _cfg_bool as _main_cfg_bool
@@ -381,9 +383,12 @@ def _generate_petpet_meme_sync(avatar: bytes) -> bytes:
         method='POST',
     )
     try:
-        with urlopen(request, timeout=MEME_GENERATOR_TIMEOUT_SECONDS) as response:
-            response_type = str(response.headers.get('content-type') or '').lower()
-            result = response.read(MEME_GENERATOR_MAX_BYTES + 1)
+        response = _open_direct(request, MEME_GENERATOR_TIMEOUT_SECONDS)
+        if response is None:
+            raise RuntimeError('表情包后端返回了非 http 响应')
+        with response as handle:
+            response_type = str(handle.headers.get('content-type') or '').lower()
+            result = handle.read(MEME_GENERATOR_MAX_BYTES + 1)
     except HTTPError as exc:
         raise RuntimeError(f'表情包后端返回 HTTP {exc.code}') from exc
     except URLError as exc:

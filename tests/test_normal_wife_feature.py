@@ -35,10 +35,7 @@ def _extract_function(path: Path, name: str, globals_dict: dict[str, Any]):
     # 注入的全局名是函数体的隐式输入，缺失会直接抛 NameError。
     tree = ast.parse(path.read_text(encoding='utf-8-sig'))
     function = next(
-        node
-        for node in tree.body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name == name
+        node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
     )
     future = ast.ImportFrom(
         module='__future__',
@@ -140,7 +137,8 @@ class NormalWifeFeatureTests(unittest.IsolatedAsyncioTestCase):
             '_role_mode': lambda mode: mode,
             '_cfg_bool': lambda key, default=False: key == 'DailyWifeNormalEnabled',
             '_load_mode_role_map': lambda mode: {},
-            '_load_custom_upload_role_map': lambda: {},
+            # 自定义对照表按游戏分表后带一个 target 参数，注入桩需接受它
+            '_load_custom_upload_role_map': lambda target='wife': {},
             '_normalize_role_name': lambda name: name,
         }
         filter_by_mode = _extract_function(_module_defining('_filter_by_mode'), '_filter_by_mode', globals_dict)
@@ -157,7 +155,7 @@ class NormalWifeFeatureTests(unittest.IsolatedAsyncioTestCase):
             '_role_mode': lambda mode: mode,
             '_cfg_bool': lambda key, default=False: False,
             '_load_mode_role_map': lambda mode: {'1201': '秧秧'},
-            '_load_custom_upload_role_map': lambda: {},
+            '_load_custom_upload_role_map': lambda target='wife': {},
             '_normalize_role_name': lambda name: name,
         }
         filter_by_mode = _extract_function(_module_defining('_filter_by_mode'), '_filter_by_mode', globals_dict)
@@ -194,6 +192,7 @@ class NormalWifeFeatureTests(unittest.IsolatedAsyncioTestCase):
         local_role_9999 = _FakeRoleCandidate('折枝', ('9999',), ('/local/zhezhi.png',))
 
         from unittest.mock import MagicMock
+
         fake_logger = MagicMock()
         fake_time = MagicMock()
         fake_time.time.return_value = 1000.0

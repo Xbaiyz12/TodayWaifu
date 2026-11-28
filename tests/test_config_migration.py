@@ -60,8 +60,7 @@ class ConfigMigrationTests(unittest.TestCase):
         forced_value = None
         for node in tree.body:
             if isinstance(node, ast.Assign) and any(
-                isinstance(target, ast.Name) and target.id == '_FORCED_REMOTE_URLS'
-                for target in node.targets
+                isinstance(target, ast.Name) and target.id == '_FORCED_REMOTE_URLS' for target in node.targets
             ):
                 forced_value = node.value
                 break
@@ -149,11 +148,7 @@ class ConfigMigrationTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             marker = Path(directory) / '.remote_urls_v4_migrated'
             config = SimpleNamespace(
-                config={
-                    'DailyWifeApiUrl': SimpleNamespace(
-                        data=f'https://{LEGACY_GALLERY_HOSTS[0]}/api/xwuid/roles'
-                    )
-                },
+                config={'DailyWifeApiUrl': SimpleNamespace(data=f'https://{LEGACY_GALLERY_HOSTS[0]}/api/xwuid/roles')},
                 write_count=0,
             )
             config.write_config = lambda: setattr(config, 'write_count', config.write_count + 1)

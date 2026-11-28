@@ -79,9 +79,40 @@ class RobProtectionTests(unittest.TestCase):
         self.assertLess(check, load, '保护判定必须早于读取目标记录')
 
     def test_rob_entry_rejects_protected_target_with_explicit_reason(self) -> None:
-        source = _function_source('_send_rob_daily')
+        # 实现拆成「入口（负责退预扣积分）+ 实际流程」两层后，保护判定在后者
+        source = _function_source('_rob_daily_attempt')
         self.assertIn('_is_rob_protected(target_user_id)', source)
         self.assertIn('受到保护', source)
+
+
+class RobRetryRefundTests(unittest.TestCase):
+    """「再抢」先扣分后进流程，被前置校验拦下时必须退回去。
+
+    回归的是两个具体缺陷：
+    1. 入口算了预扣金额却没有把它交给 `_send_rob_daily`，退款分支永远不触发；
+    2. `_rob_daily_attempt` 在真正掷骰子后落回隐式 None，而 None 在调用方同样是假值，
+       一旦补上参数就会把「抢成功」也判成「没发起」而误退。
+    """
+
+    def test_retry_entry_hands_prepaid_amount_to_rob_entry(self) -> None:
+        source = _function_source('_send_rob_retry_kind')
+        self.assertIn('prepaid=_rob_cost()', source)
+
+    def test_attempt_returns_explicit_flag_instead_of_none(self) -> None:
+        source = _function_source('_rob_daily_attempt')
+        # None 与 False 无法区分，函数必须自己返回布尔标记
+        self.assertIn('rolled = False', source)
+        self.assertIn('rolled = True', source)
+        # 收尾路径（拒绝/掷骰失败/异常兜底/成功）都要带上标记
+        self.assertGreaterEqual(source.count('return rolled'), 3)
+        # 早退路径不能以 `return await _safe_send(...)` 形式泄漏 None
+        self.assertNotIn('return await _safe_send', source)
+
+    def test_flag_turns_true_only_after_entering_the_lock(self) -> None:
+        source = _function_source('_rob_daily_attempt')
+        lock_at = source.index('async with _daily_context_lock(ev):')
+        self.assertLess(source.index('rolled = False'), lock_at)
+        self.assertGreater(source.index('rolled = True'), lock_at)
 
 
 if __name__ == '__main__':

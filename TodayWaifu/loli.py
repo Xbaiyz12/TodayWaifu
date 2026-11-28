@@ -4,6 +4,7 @@
 发起远程请求。两条路径产出的记录都写入每日上下文的 lolis 分桶，因此抢、送、离婚等交互
 读到的始终是同一张图片；记录随日期翻转失效，构成「同一用户当天只有一张萝莉」的约束。
 """
+
 from __future__ import annotations
 
 import re
@@ -55,12 +56,12 @@ from .shared import (
 from .executor import run_blocking
 from .image_input import (
     image_hash_id,
-    read_image_bytes,
     collect_image_refs,
-    detect_image_suffix,
+    prepare_upload_image,
     image_suffix_from_source,
 )
 from .source_cache import AsyncSourceCache
+from .review import _submit_to_review, move_staged_images
 
 _LOLI_SOURCE_CACHE = AsyncSourceCache[tuple[str, ...]](CACHE_TTL_SECONDS, max_entries=4)
 
@@ -95,11 +96,7 @@ def _loli_image_paths() -> tuple[Path, ...]:
         # 漂移，同一用户当天重复调用就可能得到不同图片，破坏「当天固定」的承诺。
         paths = tuple(
             sorted(
-                (
-                    path
-                    for path in root.rglob('*')
-                    if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
-                ),
+                (path for path in root.rglob('*') if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS),
                 key=lambda p: str(p).lower(),
             )
         )
@@ -122,6 +119,7 @@ def _delete_loli_images() -> int:
 
 # ── 上传辅助 ─────────────────────────────────────────────────────────────────
 
+
 def _loli_image_hash_id(path: Path | str) -> str:
     # 转发而非直接引用：本模块对外暴露固定的函数名，标识算法集中在 image_input 中演进
     return image_hash_id(path)
@@ -137,14 +135,10 @@ def _image_suffix_from_source(source: str) -> str:
     return image_suffix_from_source(source)
 
 
-def _detect_image_suffix(data: bytes, source: str) -> str:
-    # 转发：以字节魔数为准而非信任来源声明，避免错误后缀写出无法解码的图片
-    return detect_image_suffix(data, source)
-
-
-def _read_loli_image_bytes(source: str) -> tuple[bytes, str] | None:
-    # 绑定本功能的上传体积上限：超限时返回 None，由调用方计入失败而不中断整批上传
-    return read_image_bytes(source, UPLOAD_IMAGE_MAX_BYTES)
+def _read_loli_image_bytes(source: str) -> tuple[bytes, str, bool] | None:
+    # 与老婆/老公上传同一口径：引用消息带的是原图（常见 20MB+），超限时重编码而不是拒收。
+    # 第三项表示是否压缩过，由调用方决定是否记日志。
+    return prepare_upload_image(source, UPLOAD_IMAGE_MAX_BYTES)
 
 
 def _unique_loli_path(root: Path, suffix: str, index: int) -> Path:
@@ -163,7 +157,9 @@ def _save_loli_image(source: str, index: int) -> Path | None:
     result = _read_loli_image_bytes(source)
     if result is None:
         return None
-    data, suffix = result
+    data, suffix, shrunk = result
+    if shrunk:
+        logger.info(f'{LOG_PREFIX} 萝莉原图超限，已压缩后保存: {len(data)} 字节 -> {suffix}')
     root = _loli_image_root()
     root.mkdir(parents=True, exist_ok=True)
     path = _unique_loli_path(root, suffix, index)
@@ -182,6 +178,7 @@ def _loli_image_map() -> dict[str, Path]:
 
 
 # ── 命令处理 ─────────────────────────────────────────────────────────────────
+
 
 def _loli_record_name(image: str) -> str:
     # 名称内嵌内容标识：同一张图在不同用户、不同日期下命名一致，便于去重与问题排查
@@ -368,10 +365,7 @@ async def _send_loli_image(bot: Bot, ev: Event) -> None:
         if record is not None and not _is_legacy_remote_loli_record(record):
             return await _send_loli_record(bot, ev, record)
         if record is not None:
-            logger.warning(
-                f'{LOG_PREFIX} 用户 {user_key} 的旧版萝莉记录只保存了随机接口地址，'
-                '将迁移为当天固定图片 URL'
-            )
+            logger.warning(f'{LOG_PREFIX} 用户 {user_key} 的旧版萝莉记录只保存了随机接口地址，将迁移为当天固定图片 URL')
 
     record, error = await _roll_loli_record(ev, user_key)
     if record is None:
@@ -383,21 +377,14 @@ async def _send_loli_image(bot: Bot, ev: Event) -> None:
     selected_record = record
     async with _daily_context_lock(ev):
         save_context = await _load_daily_context(ev)
-        existing = (
-            save_context['lolis'][user_key]
-            if user_key in save_context['lolis']
-            else None
-        )
+        existing = save_context['lolis'][user_key] if user_key in save_context['lolis'] else None
         if isinstance(existing, dict):
             unavailable_text = _loli_unavailable_text(existing)
             if unavailable_text is not None:
                 response_text = unavailable_text
             else:
                 existing_record = _record_from_dict(existing)
-                if (
-                    existing_record is not None
-                    and not _is_legacy_remote_loli_record(existing_record)
-                ):
+                if existing_record is not None and not _is_legacy_remote_loli_record(existing_record):
                     selected_record = existing_record
                 else:
                     if existing_record is not None:
@@ -431,6 +418,18 @@ async def _send_upload_loli(bot: Bot, ev: Event) -> None:
     if not refs:
         return await _send_loli_text(bot, '请同时发送图片和命令，例如：上传萝莉图片 [图片]')
 
+    # 审核开启时由审核队列接管：图片进暂存区，通过后才写入萝莉图库
+    if await _submit_to_review(
+        bot,
+        ev,
+        kind='loli',
+        target='loli',
+        role_name='萝莉图库',
+        title='萝莉图库',
+        image_refs=refs,
+    ):
+        return
+
     saved: list[Path] = []
     failed = 0
     # 单张失败不中断整批：附件中可能混有非图片内容或超出体积上限的图片，已成功的部分仍应
@@ -443,7 +442,7 @@ async def _send_upload_loli(bot: Bot, ev: Event) -> None:
             saved.append(path)
 
     if not saved:
-        return await _send_loli_text(bot, '上传失败，请确认消息里附带的是图片。')
+        return await _send_loli_text(bot, '上传失败：图片读取不到，链接可能已过期，请直接把图片发出来再试一次。')
 
     ids = [_loli_image_hash_id(p) for p in saved]
     lines = [f'萝莉图片上传成功，共 {len(saved)} 张', f'图片ID：{", ".join(ids)}']
@@ -452,16 +451,47 @@ async def _send_upload_loli(bot: Bot, ev: Event) -> None:
     await _send_loli_text(bot, '\n'.join(lines))
 
 
+async def _finalize_reviewed_loli_upload(item: dict) -> tuple[bool, str]:
+    """审核通过后把暂存图片写入萝莉图库。"""
+    root = _loli_image_root()
+    moved, failed = await run_blocking(move_staged_images, item, root, _unique_loli_path)
+    if not moved:
+        return False, '萝莉图库入库失败：暂存图片已丢失，请重新上传。'
+
+    # 落盘后立即失效路径缓存：否则新图片在 TTL 内不可见，下载/抽取都读不到
+    _invalidate_loli_paths_cache()
+    _LOLI_SOURCE_CACHE.invalidate()
+    lines = [
+        f'上传成功：萝莉图片 {len(moved)} 张',
+        f'图片ID：{", ".join(_loli_image_hash_id(path) for path in moved)}',
+    ]
+    if failed:
+        lines.append(f'失败：{failed} 张')
+    return True, '\n'.join(lines)
+
+
 async def _send_loli_image_list(bot: Bot, ev: Event) -> None:
     image_map = await run_blocking(_loli_image_map)
     if not image_map:
         return await _send_loli_text(bot, '本地还没有萝莉图片，使用「上传萝莉图片」添加图片。')
     nodes: list[Message | str] = []
+    skipped = 0
     # 经合并转发承载列表以避免逐张刷屏；图片段必须走 _image_message_from_path，它在插件
     # 线程池内完成读取与 base64 编码，避免在事件循环上同步编码大图而阻塞其它消息
     for hash_id, path in image_map.items():
+        # 逐张兜底：扫描到发送之间文件可能被删掉，裸调用会让整条命令无声失败
+        try:
+            image_message = await _image_message_from_path(path)
+        except Exception as exc:
+            logger.warning(f'{LOG_PREFIX} 读取萝莉图片失败 {path}: {exc}')
+            skipped += 1
+            continue
         nodes.append(f'萝莉图片ID：{hash_id}')
-        nodes.append(await _image_message_from_path(path))
+        nodes.append(image_message)
+    if not nodes:
+        return await _send_loli_text(bot, '萝莉图片文件都读取不到了，请重新上传。')
+    if skipped:
+        nodes.append(f'（另有 {skipped} 张图片读取失败，已跳过）')
     await _safe_send(bot, MessageSegment.node(nodes))
 
 

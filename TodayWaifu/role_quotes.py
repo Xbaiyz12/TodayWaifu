@@ -42,7 +42,7 @@ def _load_bundled_quotes() -> dict[str, tuple[str, ...]]:
     # 解析失败时返回上一次成功的缓存而非空结果：已加载过的台词不会因为一次读取
     # 抖动而全部消失，最坏情况是继续沿用旧内容。
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding='utf-8'))
     except (json.JSONDecodeError, OSError):
         return _QUOTES_CACHE
 

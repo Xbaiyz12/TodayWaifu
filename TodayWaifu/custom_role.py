@@ -7,12 +7,15 @@
 所有阻塞操作（目录扫描、图片读写、文件删除）都经 ``run_blocking`` 投递到专用线程池，
 不占用事件循环。
 """
+
 from __future__ import annotations
 
 import re
 import time
 import shutil
+import threading
 
+from .paths import _custom_upload_role_map_path, _custom_upload_role_pile_root
 from .shared import (
     LOG_PREFIX,
     IMAGE_EXTENSIONS,
@@ -35,19 +38,24 @@ from .shared import (
     write_role_map,
     image_upload_sv,
     _normalize_role_name,
-    _writable_role_map_path,
     _image_message_from_path,
-    _writable_role_pile_root,
+    _wife_role_source_images,
     _invalidate_candidate_cache,
 )
 from .executor import run_blocking
 from .image_input import (
     image_hash_id,
-    read_image_bytes,
     collect_image_refs,
-    detect_image_suffix,
+    prepare_upload_image,
     image_suffix_from_source,
 )
+from .custom_targets import CUSTOM_ROLE_TARGETS, CustomRoleTarget, custom_role_target
+from .review import _submit_to_review, move_staged_images
+
+# 对照表是「读-改-写」：两个上传若都基于同一份快照，后写的会把先写的角色整条覆盖，
+# 表现为「刚创建的角色过一会儿消失了」。命令由事件循环派发，但落盘在专用线程池里执行，
+# 线程之间是真并发，故用进程内可重入锁把这一段串行化（删除也走同一把锁）。
+_ROLE_MAP_LOCK = threading.RLock()
 
 
 def _role_ids_by_name(role_map: dict[str, str], role_name: str) -> tuple[str, ...]:
@@ -57,7 +65,9 @@ def _role_ids_by_name(role_map: dict[str, str], role_name: str) -> tuple[str, ..
     # 导致同名多 ID 时选中的不是最小 ID。
     target = _normalize_role_name(role_name)
     ids = [role_id for role_id, name in role_map.items() if _normalize_role_name(name) == target]
-    return tuple(sorted(ids, key=lambda item: int(item) if item.isdigit() else item))
+    # 键必须是同一种类型：直接返回 int 或 str 会在表里混入非数字 ID 时抛 TypeError
+    # （对照表可被用户/外部插件手改），进而让整次抽卡失败。数字 ID 排前面、按数值比大小。
+    return tuple(sorted(ids, key=lambda item: (0, int(item), '') if item.isdigit() else (1, 0, item)))
 
 
 def _next_custom_role_id(role_map: dict[str, str], pile_root: Path) -> str:
@@ -99,15 +109,38 @@ def _clean_upload_role_name(raw: str, strip_wife_suffix: bool = False) -> str:
     return name
 
 
-def _create_or_get_custom_role(role_name: str) -> tuple[str, bool, str | None]:
+def _create_or_get_custom_role(
+    role_name: str,
+    target: str = 'wife',
+    allow_existing_source: bool = False,
+) -> tuple[str, bool, str | None]:
+    # 对照表的「查重 → 分配 ID → 写回」必须整体串行：并发两个同名创建若都读到旧快照，
+    # 会各写一条 ID、留下同一角色名的两份图片堆。锁放在这里而不是各个调用点，
+    # 使「创建」与「上传」两条入口都受保护。
+    with _ROLE_MAP_LOCK:
+        return _create_or_get_custom_role_locked(role_name, target, allow_existing_source)
+
+
+def _create_or_get_custom_role_locked(
+    role_name: str,
+    target: str = 'wife',
+    allow_existing_source: bool = False,
+) -> tuple[str, bool, str | None]:
+    # target 决定写到哪一份对照表与图堆：不同游戏的同名角色必须彼此独立，
+    # 否则「创建异环老婆 露西亚」会把鸣潮的露西亚图片目录占掉。
+    #
+    # allow_existing_source 用于区分两个入口：手动「创建」只为还没有图的角色建目录，
+    # 而「上传」是用户明确要给某个角色（哪怕它已有图）加自己的图，必须放行——
+    # 两者的差异只在下面的来源探测，落盘路径完全相同。
+    mode = custom_role_target(target)
     role_name = _clean_upload_role_name(role_name)
     if not role_name:
-        return '', False, '请输入角色名，例如：创建老婆 达妮娅'
+        return '', False, f'请输入角色名，例如：创建{mode.title} 达妮娅'
 
-    map_path = _writable_role_map_path()
+    map_path = _custom_upload_role_map_path(mode.key)
     # 对照表缺失时按空表继续：首次使用插件时文件尚不存在，这是正常路径而非错误。
     role_map = _load_role_map(map_path) if map_path.is_file() else {}
-    pile_root = _writable_role_pile_root()
+    pile_root = _custom_upload_role_pile_root(mode.key)
     role_ids = _role_ids_by_name(role_map, role_name)
     if role_ids:
         # 已存在同名角色时复用首个 ID 并确保目录存在：用户可能先建角色、后单独上传图片，
@@ -116,6 +149,17 @@ def _create_or_get_custom_role(role_name: str) -> tuple[str, bool, str | None]:
         (pile_root / role_id).mkdir(parents=True, exist_ok=True)
         return role_id, False, None
 
+    # 鸣潮角色名与 ID 的对照表、以及立绘文件都由 XutheringWavesUID 插件维护，
+    # 本插件的自定义角色只是「官方素材还没有的角色」的补充。若该角色已能从那份 data
+    # 里取到图片，再建一份自定义目录并不会「多一份可选」：它与该角色已有素材进入同一个
+    # 候选池、同权重随机，同时让默认立绘这个兜底彻底失效（一旦有自定义图就不再取默认）。
+    # 结果就是官方立绘被无声挤掉，因此直接拒绝并指向上传命令（确实想换图时上传即可）。
+    if mode.key == 'wife' and not allow_existing_source and _wife_role_source_images(role_name):
+        return '', False, (
+            f'【{role_name}】的图片已由 XutheringWavesUID 插件提供，可以直接抽到，无需创建。\n'
+            f'如需替换或补充图片，请发送：上传{mode.title}图片 {role_name}（并附带图片）。'
+        )
+
     role_id = _next_custom_role_id(role_map, pile_root)
     role_map[role_id] = role_name
     _write_custom_role_map(map_path, role_map)
@@ -123,7 +167,7 @@ def _create_or_get_custom_role(role_name: str) -> tuple[str, bool, str | None]:
     (pile_root / role_id).mkdir(parents=True, exist_ok=True)
     # 对照表已变更，候选缓存中不含新角色，必须失效后才会在下一次抽卡中出现。
     _invalidate_candidate_cache()
-    logger.info(f'{LOG_PREFIX} 创建自定义老婆角色: {role_name} -> {role_id}')
+    logger.info(f'{LOG_PREFIX} 创建自定义{mode.title}角色: {role_name} -> {role_id}')
     return role_id, True, None
 
 
@@ -137,14 +181,11 @@ def _image_suffix_from_source(source: str) -> str:
     return image_suffix_from_source(source)
 
 
-def _detect_upload_image_suffix(data: bytes, source: str) -> str:
-    return detect_image_suffix(data, source)
-
-
-def _read_upload_image_bytes(source: str) -> tuple[bytes, str] | None:
+def _read_upload_image_bytes(source: str) -> tuple[bytes, str, bool] | None:
     # 上限由常量统一传入：图片最终要经消息发送，超大文件会在发送阶段失败，
-    # 提前在读取时拒绝可避免写入无用的磁盘文件。
-    return read_image_bytes(source, UPLOAD_IMAGE_MAX_BYTES)
+    # 但这里不直接拒收——引用消息带来的是原图，常见 20MB+，拒收等于引用上传全废。
+    # prepare_upload_image 会在超限时重编码，返回的第三项表示是否压缩过。
+    return prepare_upload_image(source, UPLOAD_IMAGE_MAX_BYTES)
 
 
 def _unique_upload_image_path(role_dir: Path, role_id: str, suffix: str, index: int) -> Path:
@@ -164,12 +205,13 @@ def _custom_image_hash_id(path: Path | str) -> str:
     return image_hash_id(path)
 
 
-def _custom_role_image_map(role_id: str) -> dict[str, Path]:
-    role_dir = _writable_role_pile_root() / str(role_id)
+def _custom_role_image_map(role_id: str, target: str = 'wife') -> dict[str, Path]:
+    role_dir = _custom_upload_role_pile_root(target) / str(role_id)
     if not role_dir.is_dir():
         return {}
-    # 键为内容哈希而非文件名：用户重复上传同一张图时不会产生两条记录，
-    # 删除操作也能按哈希精确定位，不受文件名变化影响。
+    # 键是「文件名」的摘前 8 位（见 image_input.image_hash_id），不是文件内容哈希：
+    # 同一张图重复上传仍会各自成条（落盘名带时间戳），换来的是 ID 与磁盘文件名一一对应，
+    # 删除时不必再读一遍全目录内容。
     result: dict[str, Path] = {}
     for path in sorted(role_dir.iterdir(), key=lambda item: item.name.lower()):
         if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
@@ -177,47 +219,40 @@ def _custom_role_image_map(role_id: str) -> dict[str, Path]:
     return result
 
 
-
-def _custom_role_ids_for_name(role_name: str) -> tuple[str, ...]:
+def _custom_role_ids_for_name(role_name: str, target: str = 'wife') -> tuple[str, ...]:
     # 每次调用都重新读取对照表而非缓存：对照表可被用户手工编辑，
     # 缓存会使其改动直到进程重启才生效。
-    map_path = _writable_role_map_path()
+    map_path = _custom_upload_role_map_path(target)
     role_map = _load_role_map(map_path) if map_path.is_file() else {}
     return _role_ids_by_name(role_map, role_name)
 
 
-def _custom_role_name_by_id(role_id: str) -> str:
-    map_path = _writable_role_map_path()
-    role_map = _load_role_map(map_path) if map_path.is_file() else {}
-    # 查不到时回显 ID 而非空串：记录中可能残留已删除角色的 ID，
-    # 回显 ID 至少能让用户知道该记录指向哪个角色。
-    return role_map.get(str(role_id), str(role_id))
-
-
-def _remove_custom_role_map_ids(role_ids: tuple[str, ...]) -> None:
+def _remove_custom_role_map_ids(role_ids: tuple[str, ...], target: str = 'wife') -> None:
     # 无 ID 时不读盘：空操作若仍读写对照表，会在文件缺失时产生无意义的 IO。
     if not role_ids:
         return
-    map_path = _writable_role_map_path()
+    map_path = _custom_upload_role_map_path(target)
     if not map_path.is_file():
         return
-    # 读改写之间无显式锁：本模块的删除均由命令处理器串行触发，且写入使用原子替换，
-    # 最坏情况是两个并发删除各自基于旧快照写回，故仅在确有变更时才写盘以缩小窗口。
-    role_id_set = {str(role_id) for role_id in role_ids}
-    role_map = _load_role_map(map_path)
-    kept = {key: value for key, value in role_map.items() if key not in role_id_set}
-    if len(kept) != len(role_map):
-        _write_custom_role_map(map_path, kept)
+    # 与创建共用同一把锁：删除的「读-改-写」若与创建交错，先写的改动会被后写覆盖，
+    # 结果是「删掉的角色复活」或「新建的角色消失」。
+    with _ROLE_MAP_LOCK:
+        role_id_set = {str(role_id) for role_id in role_ids}
+        role_map = _load_role_map(map_path)
+        kept = {key: value for key, value in role_map.items() if key not in role_id_set}
+        if len(kept) != len(role_map):
+            _write_custom_role_map(map_path, kept)
 
 
-def _custom_role_delete_confirm_key(ev: Event) -> str:
+def _custom_role_delete_confirm_key(ev: Event, target: str = 'wife') -> str:
     # 与会话和用户双重绑定：删除不可逆，不接受他人代为确认，
     # 且同一用户在不同会话下的待确认项互不影响。
-    return f'{_context_key(ev)}:{_user_key(ev)}'
+    # 目标也并入键：各游戏的待确认项互不覆盖，否则「确认删除战双老婆」会误删鸣潮的角色。
+    return f'{custom_role_target(target).key}:{_context_key(ev)}:{_user_key(ev)}'
 
 
-def _get_pending_custom_role_delete(ev: Event) -> PendingCustomRoleDelete | None:
-    key = _custom_role_delete_confirm_key(ev)
+def _get_pending_custom_role_delete(ev: Event, target: str = 'wife') -> PendingCustomRoleDelete | None:
+    key = _custom_role_delete_confirm_key(ev, target)
     pending = CUSTOM_ROLE_DELETE_PENDING.get(key)
     if not isinstance(pending, dict):
         return None
@@ -233,7 +268,13 @@ def _get_pending_custom_role_delete(ev: Event) -> PendingCustomRoleDelete | None
     return pending
 
 
-def _set_pending_custom_role_delete(ev: Event, role_id: str, role_name: str, image_count: int) -> None:
+def _set_pending_custom_role_delete(
+    ev: Event,
+    role_id: str,
+    role_name: str,
+    image_count: int,
+    target: str = 'wife',
+) -> None:
     # 容量上限 1024 与 user_id 键配合，防止异常刷屏使待确认表无界增长；
     # 超出时淘汰最早登记项，被淘汰的用户需重新发起删除。
     if len(CUSTOM_ROLE_DELETE_PENDING) >= 1024:
@@ -244,7 +285,7 @@ def _set_pending_custom_role_delete(ev: Event, role_id: str, role_name: str, ima
         CUSTOM_ROLE_DELETE_PENDING.pop(oldest_key, None)
     # image_count 在此固化，仅用于确认提示；真正删除时以磁盘现状重新统计，
     # 因此提示的数量与实际删除数可能不同（等待期间用户仍可上传图片）。
-    CUSTOM_ROLE_DELETE_PENDING[_custom_role_delete_confirm_key(ev)] = {
+    CUSTOM_ROLE_DELETE_PENDING[_custom_role_delete_confirm_key(ev, target)] = {
         'role_id': role_id,
         'role_name': role_name,
         'image_count': image_count,
@@ -252,65 +293,75 @@ def _set_pending_custom_role_delete(ev: Event, role_id: str, role_name: str, ima
     }
 
 
-def _clear_pending_custom_role_delete(ev: Event) -> None:
-    CUSTOM_ROLE_DELETE_PENDING.pop(_custom_role_delete_confirm_key(ev), None)
+def _clear_pending_custom_role_delete(ev: Event, target: str = 'wife') -> None:
+    CUSTOM_ROLE_DELETE_PENDING.pop(_custom_role_delete_confirm_key(ev, target), None)
 
 
-def _custom_role_image_entries(role_name: str) -> tuple[str, str, list[tuple[str, Path]]] | None:
+def _custom_role_image_entries(
+    role_name: str,
+    target: str = 'wife',
+) -> tuple[str, str, list[tuple[str, Path]]] | None:
     # 此处剥离「老婆」后缀：列表与删除命令的用户输入习惯与创建命令一致。
     role_name = _clean_upload_role_name(role_name, strip_wife_suffix=True)
     # 空名或查无此角色时返回 None，由调用方转为用户提示；本函数不产生文案。
     if not role_name:
         return None
-    role_ids = _custom_role_ids_for_name(role_name)
+    role_ids = _custom_role_ids_for_name(role_name, target)
     if not role_ids:
         return None
     role_id = role_ids[0]
-    image_map = _custom_role_image_map(role_id)
+    image_map = _custom_role_image_map(role_id, target)
     # 按文件名排序而非哈希顺序：哈希无序，用户每次查看列表都会得到不同的排列，
     # 无法据此核对哪张图对应哪个 ID。
     return role_id, role_name, sorted(image_map.items(), key=lambda item: item[1].name.lower())
 
 
-def _resolve_custom_role_for_delete(role_name: str) -> tuple[str, str, list[tuple[str, Path]], str | None]:
-    entries = _custom_role_image_entries(role_name)
+def _resolve_custom_role_for_delete(
+    role_name: str,
+    target: str = 'wife',
+) -> tuple[str, str, list[tuple[str, Path]], str | None]:
+    entries = _custom_role_image_entries(role_name, target)
     if entries is None:
         cleaned = _clean_upload_role_name(role_name, strip_wife_suffix=True)
         # 回报清理后的名称：用户输入的原始名可能带引号或空白，回显它会让提示显得不符。
-        return '', cleaned, [], f'未找到自定义老婆【{cleaned or role_name}】。'
+        return '', cleaned, [], f'未找到自定义{custom_role_target(target).title}【{cleaned or role_name}】。'
     role_id, role_name, images = entries
     return role_id, role_name, images, None
 
 
-def _delete_custom_role(role_id: str) -> int:
-    role_dir = _writable_role_pile_root() / str(role_id)
+def _delete_custom_role(role_id: str, target: str = 'wife') -> int:
+    role_dir = _custom_upload_role_pile_root(target) / str(role_id)
     # 先统计再删除：目录一旦移除就无法再得知图片数量，而返回值要用于结果提示。
-    image_count = len(_custom_role_image_map(role_id))
+    image_count = len(_custom_role_image_map(role_id, target))
     if role_dir.is_dir():
         shutil.rmtree(role_dir)
     # 目录与对照表条目必须一并清理；只删其中一项会留下「有表无图」的空角色，
     # 使其在列表中可见但抽取时无图可用。
-    _remove_custom_role_map_ids((str(role_id),))
+    _remove_custom_role_map_ids((str(role_id),), target)
     _invalidate_candidate_cache()
     return image_count
 
 
-def _resolve_custom_image_for_delete(role_name: str, hash_id: str) -> tuple[str, str, Path | None, str | None]:
+def _resolve_custom_image_for_delete(
+    role_name: str,
+    hash_id: str,
+    target: str = 'wife',
+) -> tuple[str, str, Path | None, str | None]:
     role_name = _clean_upload_role_name(role_name, strip_wife_suffix=True)
     hash_id = str(hash_id or '').strip().lower()
     if not role_name:
-        return '', '', None, '请输入角色名，例如：老婆删除图片达妮娅 abcd1234'
+        return '', '', None, f'请输入角色名，例如：{custom_role_target(target).title}删除图片达妮娅 abcd1234'
     # 严格限定为 8 位十六进制：该值随后仅用作字典键，此处收紧格式可避免任意字符串
     # 进入查找流程，也顺带拦截路径样式输入。
     if not re.fullmatch(r'[0-9a-f]{8}', hash_id):
         return '', role_name, None, '图片ID格式错误，请使用列表里显示的 8 位 ID。'
 
-    role_ids = _custom_role_ids_for_name(role_name)
+    role_ids = _custom_role_ids_for_name(role_name, target)
     if not role_ids:
-        return '', role_name, None, f'未找到自定义老婆【{role_name}】。'
+        return '', role_name, None, f'未找到自定义{custom_role_target(target).title}【{role_name}】。'
 
     role_id = role_ids[0]
-    image_map = _custom_role_image_map(role_id)
+    image_map = _custom_role_image_map(role_id, target)
     # 路径一律取自磁盘扫描结果，绝不按用户输入拼接：即使校验被绕过，
     # 也只能删除该角色目录内已存在的文件。
     image_path = image_map.get(hash_id)
@@ -332,77 +383,118 @@ def _parse_delete_custom_image_text(text: str) -> tuple[str, str]:
     return role_name, hash_id
 
 
-def _save_upload_image_ref(role_dir: Path, role_id: str, source: str, index: int) -> Path | None:
+def _save_upload_image_ref(role_dir: Path, role_id: str, source: str, index: int) -> tuple[Path, bool] | None:
     image_data = _read_upload_image_bytes(source)
     if image_data is None:
         return None
-    data, suffix = image_data
+    data, suffix, shrunk = image_data
+    if shrunk:
+        # 引用原图被重编码过：落盘的是 JPEG，文件名后缀必须跟着变，否则读取侧按后缀
+        # 解码会拿到一份「名字是 png、内容却是 jpeg」的文件
+        logger.info(f'{LOG_PREFIX} 原图超出上限，已压缩后保存: {len(data)} 字节 -> {suffix}')
     # 目录按需创建：角色可能由上传命令自动创建，此时目录状态不由调用方保证。
     role_dir.mkdir(parents=True, exist_ok=True)
     path = _unique_upload_image_path(role_dir, role_id, suffix, index)
     path.write_bytes(data)
-    return path
+    return path, shrunk
 
 
-
-async def _send_create_custom_wife_role(bot: Bot, ev: Event) -> list[str] | None:
+async def _send_create_custom_wife_role(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
     # 创建涉及读改写对照表与磁盘建目录，属阻塞操作，必须投递到专用线程池，
     # 否则会冻结事件循环。
+    mode = custom_role_target(target)
     role_name = _clean_upload_role_name(ev.text, strip_wife_suffix=True)
     role_id, created, error = await run_blocking(
         _create_or_get_custom_role,
         role_name,
+        mode.key,
     )
     if error:
-        return await _safe_send(bot,error)
+        return await _safe_send(bot, error)
 
     # 用 created 区分「新建」与「已存在」：用户需要知道自己输入的名字是否被复用，
     # 否则会误以为每次命令都创建了新角色。
     if created:
-        await _safe_send(bot,f'自定义老婆创建成功\n角色ID：{role_id}')
+        await _safe_send(bot, f'自定义{mode.title}创建成功\n角色ID：{role_id}')
     else:
-        await _safe_send(bot,f'自定义老婆已存在\n角色ID：{role_id}')
+        await _safe_send(bot, f'自定义{mode.title}已存在\n角色ID：{role_id}')
 
 
-async def _send_upload_custom_wife_images(bot: Bot, ev: Event) -> list[str] | None:
+async def _send_upload_custom_wife_images(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
+    mode = custom_role_target(target)
     role_name = _clean_upload_role_name(ev.text, strip_wife_suffix=True)
     if not role_name:
-        return await _safe_send(bot, '请输入角色名，例如：上传老婆图片 达妮娅，并附带图片。')
+        return await _safe_send(bot, f'请输入角色名，例如：上传{mode.title}图片 达妮娅，并附带图片。')
 
     image_refs = _upload_image_refs(ev)
     if not image_refs:
-        return await _safe_send(bot, f'请同时发送图片和命令，例如：上传老婆图片 {role_name}')
+        return await _safe_send(bot, f'请同时发送图片和命令，例如：上传{mode.title}图片 {role_name}')
 
-    # 先取用图片再创建角色：若消息里根本没有图片，不应留下一个空角色。
+    # 审核开启时由审核队列接管：图片先进暂存区，审核通过后才真正建角色、写图堆
+    if await _submit_to_review(
+        bot,
+        ev,
+        kind='custom',
+        target=mode.key,
+        role_name=role_name,
+        title=mode.title,
+        image_refs=image_refs,
+    ):
+        return
+
+    # 这里先建角色再写图：图片要落到 role_dir 下，目录必须先存在。一张都没取到时
+    # 由下方 `not saved` 分支把刚建的角色撤掉，所以不会留下空角色。
+    # 上传刻意不套用「仅限新角色」的约束（第三参数为 True）：那个约束是为「创建」准备的，
+    # 而用户主动上传时往往正是要给已有立绘的角色换图，拦住就等于没有换图路径。
     role_id, created, error = await run_blocking(
         _create_or_get_custom_role,
         role_name,
+        mode.key,
+        True,
     )
     if error:
-        return await _safe_send(bot,error)
+        return await _safe_send(bot, error)
 
-    role_dir = _writable_role_pile_root() / role_id
+    role_dir = _custom_upload_role_pile_root(mode.key) / role_id
     saved: list[Path] = []
     failed = 0
+    shrunk_count = 0
     # 逐张保存并累计失败数，而不是遇到失败即中止：一条消息可能同时含多张图，
     # 其中个别图片读取失败不应导致已成功写入的图片被回滚或丢弃。
     for index, image_ref in enumerate(image_refs, 1):
-        path = await run_blocking(_save_upload_image_ref, role_dir, role_id, image_ref, index)
-        if path is None:
+        result = await run_blocking(_save_upload_image_ref, role_dir, role_id, image_ref, index)
+        if result is None:
             failed += 1
         else:
+            path, shrunk = result
             saved.append(path)
+            if shrunk:
+                shrunk_count += 1
 
     if not saved:
-        return await _safe_send(bot,f'【{role_name}】上传图片失败，请确认消息里附带的是图片。')
+        if created:
+            # 建角色与取图在同一次命令里完成：一张都没取到就把刚建的空角色撤掉。
+            # 否则图库里会多出一个「表里有、目录空」的角色，用户既抽不到，也猜不到为什么。
+            await run_blocking(_delete_custom_role, role_id, mode.key)
+        return await _safe_send(
+            bot,
+            f'【{role_name}】上传图片失败：图片读取不到，链接可能已过期，请直接把图片发出来再试一次。',
+        )
 
     # 新图片可能改变该角色的候选集合，必须失效缓存才会在后续抽卡中生效。
     _invalidate_candidate_cache()
-    created_text = '（已自动创建角色）' if created else ''
+    created_text = ''
+    if created:
+        # 上传的图与 XutheringWavesUID 那边的图同权重：合并进同一个候选池后随机挑，
+        # 不存在「这里的图优先」。措辞必须如实反映，否则用户会以为传完就一定能抽到。
+        if mode.key == 'wife' and await run_blocking(_wife_role_source_images, role_name):
+            created_text = '（已创建自定义图片目录，会与该角色已有图片一起随机抽取）'
+        else:
+            created_text = '（已自动创建角色）'
     # 回显图片 ID 而非路径：ID 是后续删除操作的入参，用户无法从磁盘路径推导出它。
     success_ids = [_custom_image_hash_id(path) for path in saved]
     msg = [
-        f'【{role_name}】上传老婆图片成功{created_text}',
+        f'【{role_name}】上传{mode.title}图片成功{created_text}',
         f'角色ID：{role_id}',
         f'成功：{len(saved)} 张',
         f'图片ID：{", ".join(success_ids)}',
@@ -410,137 +502,231 @@ async def _send_upload_custom_wife_images(bot: Bot, ev: Event) -> list[str] | No
     # 仅在确有失败时才追加该行：成功路径下不展示 0 张失败，避免提示噪音。
     if failed:
         msg.append(f'失败：{failed} 张')
-    await _safe_send(bot,'\n'.join(msg))
+    # 引用消息带来的是原图（截图常有 20MB+），超限的会被等比压缩后落盘；
+    # 明说这一点，用户才不会以为上传失败或画质被无故改动
+    if shrunk_count:
+        msg.append(f'其中 {shrunk_count} 张原图较大，已等比压缩后保存')
+    await _safe_send(bot, '\n'.join(msg))
 
 
-async def _send_custom_wife_image_list(bot: Bot, ev: Event) -> list[str] | None:
+async def _finalize_reviewed_custom_upload(item: dict) -> tuple[bool, str]:
+    """审核通过后把暂存图片写入自定义图堆，返回 (是否成功, 给上传者的文案)。"""
+    mode = custom_role_target(str(item.get('target') or 'wife'))
+    role_name = str(item.get('role_name') or '')
+    # 角色可能在上传与审核之间被创建或删除，这里按通过时的状态重新取用；
+    # 参数 True 与上传入口一致：审核的是「给这个角色加图」，不是「新建角色」准入。
+    role_id, created, error = await run_blocking(
+        _create_or_get_custom_role,
+        role_name,
+        mode.key,
+        True,
+    )
+    if error:
+        return False, f'【{role_name}】入库失败：{error}'
+    role_dir = _custom_upload_role_pile_root(mode.key) / role_id
+
+    def _namer(dest: Path, suffix: str, index: int) -> Path:
+        return _unique_upload_image_path(dest, role_id, suffix, index)
+
+    moved, failed = await run_blocking(move_staged_images, item, role_dir, _namer)
+    if not moved:
+        if created:
+            # 与上传入口同样处理：为这次入库新建的角色如果一张图都没落地，
+            # 撤掉它，否则图库里会留一个「表里有、目录空」的角色，永远抽不到。
+            await run_blocking(_delete_custom_role, role_id, mode.key)
+        return False, f'【{role_name}】入库失败：暂存图片已丢失，请重新上传。'
+
+    # 新图片改变了候选集合，不失效缓存的话要等 TTL 到期才会被抽到
+    _invalidate_candidate_cache()
+    lines = [f'上传成功：{mode.title}【{role_name}】{len(moved)} 张']
+    if created:
+        lines.append('（审核期间已自动创建角色）')
+    lines.append(f'角色ID：{role_id}')
+    lines.append(f'图片ID：{", ".join(_custom_image_hash_id(path) for path in moved)}')
+    if failed:
+        lines.append(f'失败：{failed} 张')
+    return True, '\n'.join(lines)
+
+
+async def _send_custom_wife_image_list(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
+    mode = custom_role_target(target)
     role_name = _clean_upload_role_name(ev.text, strip_wife_suffix=True)
+    # 只发命令不跟角色名（fullmatch 兜底会走到这里）时给用法，而不是「未找到自定义XX老婆」——
+    # 后者会让用户以为是角色不存在，而不是自己少打了角色名
+    if not role_name:
+        return await _safe_send(bot, f'请指定角色名，例如：查看{mode.title}图片 角色名')
     # 目录扫描与哈希计算均为阻塞操作，放进线程池执行。
-    entries = await run_blocking(_custom_role_image_entries, role_name)
+    entries = await run_blocking(_custom_role_image_entries, role_name, mode.key)
     if entries is None:
-        return await _safe_send(bot, '未找到这个自定义老婆，请先使用：创建老婆 角色名')
+        return await _safe_send(bot, f'未找到这个自定义{mode.title}，请先使用：创建{mode.title} 角色名')
 
     role_id, role_name, images = entries
     if not images:
-        return await _safe_send(bot,f'自定义老婆【{role_name}】暂未上传过图片。')
+        return await _safe_send(bot, f'自定义{mode.title}【{role_name}】暂未上传过图片。')
 
     # 以合并转发消息返回：图片较多时逐条发送会刷屏，且 ID 与图片需要成对呈现。
     nodes: list[Message | str] = []
+    skipped = 0
     for hash_id, path in images:
-        nodes.append(f'{role_name} 老婆图片ID：{hash_id}')
-        nodes.append(await _image_message_from_path(path))
+        # 逐张兜底：扫描与发送之间文件可能被外部删除（清理脚本、另一进程删图），
+        # 裸调用会让整条「查看图片」因一张缺失而失败，用户只看到机器人没反应。
+        try:
+            image_message = await _image_message_from_path(path)
+        except Exception as exc:
+            logger.warning(f'{LOG_PREFIX} 读取自定义图片失败 {path}: {exc}')
+            skipped += 1
+            continue
+        nodes.append(f'{role_name} {mode.title}图片ID：{hash_id}')
+        nodes.append(image_message)
+    if not nodes:
+        return await _safe_send(bot, f'自定义{mode.title}【{role_name}】的图片文件都读取不到了，请重新上传。')
+    if skipped:
+        nodes.append(f'（另有 {skipped} 张图片读取失败，已跳过）')
     await _safe_send(bot, MessageSegment.node(nodes))
 
 
-async def _send_request_delete_custom_wife_role(bot: Bot, ev: Event) -> list[str] | None:
+async def _send_request_delete_custom_wife_role(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
+    mode = custom_role_target(target)
     # 正则命令已提取角色名，缺省时回落到全文，兼容「删除老婆 xxx」这类非正则触发路径。
     role_name = _clean_upload_role_name(ev.regex_dict.get('role') or ev.text, strip_wife_suffix=True)
     role_id, role_name, images, error = await run_blocking(
         _resolve_custom_role_for_delete,
         role_name,
+        mode.key,
     )
     if error:
         return await _safe_send(bot, error)
 
     # 删除不可逆，先登记待确认项并展示清单，由用户二次确认后才真正落盘。
-    _set_pending_custom_role_delete(ev, role_id, role_name, len(images))
+    _set_pending_custom_role_delete(ev, role_id, role_name, len(images), mode.key)
     await _safe_send(
         bot,
-        f'将删除自定义老婆【{role_name}】\n'
+        f'将删除自定义{mode.title}【{role_name}】\n'
         f'角色ID：{role_id}\n'
         f'图片数量：{len(images)}\n'
-        f'确认删除请在 {CUSTOM_ROLE_DELETE_CONFIRM_SECONDS} 秒内发送：确认删除老婆\n'
-        f'取消请发送：取消删除老婆',
+        f'确认删除请在 {CUSTOM_ROLE_DELETE_CONFIRM_SECONDS} 秒内发送：确认删除{mode.title}\n'
+        f'取消请发送：取消删除{mode.title}',
     )
 
 
-async def _send_confirm_delete_custom_wife_role(bot: Bot, ev: Event) -> list[str] | None:
-    pending = _get_pending_custom_role_delete(ev)
+async def _send_confirm_delete_custom_wife_role(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
+    mode = custom_role_target(target)
+    pending = _get_pending_custom_role_delete(ev, mode.key)
     if pending is None:
-        return await _safe_send(bot, '没有待确认删除的自定义老婆。')
+        return await _safe_send(bot, f'没有待确认删除的自定义{mode.title}。')
 
     role_id = str(pending.get('role_id') or '')
     role_name = str(pending.get('role_name') or role_id)
     # 缺少 role_id 说明待确认项结构异常，此时清掉它并提示重新发起，
     # 而不是尝试删除空 ID 对应的路径。
     if not role_id:
-        _clear_pending_custom_role_delete(ev)
+        _clear_pending_custom_role_delete(ev, mode.key)
         return await _safe_send(bot, '待删除记录无效，请重新发起删除。')
 
     # 实际删除数取自磁盘现状，与提示中的 image_count 可能不同（等待期间可能新增图片）。
-    deleted_count = await run_blocking(_delete_custom_role, role_id)
-    _clear_pending_custom_role_delete(ev)
-    await _safe_send(bot, f'已删除自定义老婆【{role_name}】\n角色ID：{role_id}\n删除图片：{deleted_count} 张')
+    deleted_count = await run_blocking(_delete_custom_role, role_id, mode.key)
+    _clear_pending_custom_role_delete(ev, mode.key)
+    await _safe_send(bot, f'已删除自定义{mode.title}【{role_name}】\n角色ID：{role_id}\n删除图片：{deleted_count} 张')
 
 
-async def _send_cancel_delete_custom_wife_role(bot: Bot, ev: Event) -> list[str] | None:
+async def _send_cancel_delete_custom_wife_role(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
+    mode = custom_role_target(target)
     # 与拒绝赠送同理：无待确认项时不提示「已取消」，避免探测他人操作。
-    if _get_pending_custom_role_delete(ev) is None:
-        return await _safe_send(bot, '没有待取消的自定义老婆删除。')
-    _clear_pending_custom_role_delete(ev)
-    await _safe_send(bot, '已取消删除自定义老婆。')
+    if _get_pending_custom_role_delete(ev, mode.key) is None:
+        return await _safe_send(bot, f'没有待取消的自定义{mode.title}删除。')
+    _clear_pending_custom_role_delete(ev, mode.key)
+    await _safe_send(bot, f'已取消删除自定义{mode.title}。')
 
 
-async def _send_delete_custom_wife_image(bot: Bot, ev: Event) -> list[str] | None:
+async def _send_delete_custom_wife_image(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
+    mode = custom_role_target(target)
     role_name, hash_id = _parse_delete_custom_image_text(ev.text)
     role_id, role_name, image_path, error = await run_blocking(
         _resolve_custom_image_for_delete,
         role_name,
         hash_id,
+        mode.key,
     )
     if error:
-        return await _safe_send(bot,error)
+        return await _safe_send(bot, error)
     if image_path is None:
-        return await _safe_send(bot,f'【{role_name}】未找到图片ID：{hash_id}')
+        return await _safe_send(bot, f'【{role_name}】未找到图片ID：{hash_id}')
 
     try:
         await run_blocking(image_path.unlink)
     except OSError as exc:
         # 文件可能已被其它进程删除或权限不足；此处降级为提示而不抛出，
         # 因为对照表未受影响，角色仍可用。
-        logger.warning(f'{LOG_PREFIX} 删除自定义老婆图片失败: {image_path} -> {exc}')
-        return await _safe_send(bot,f'【{role_name}】图片删除失败：{hash_id}')
+        logger.warning(f'{LOG_PREFIX} 删除自定义角色图片失败: {image_path} -> {exc}')
+        return await _safe_send(bot, f'【{role_name}】图片删除失败：{hash_id}')
 
     # 图片集合已变化，失效候选缓存后下次抽卡才会读到新的图库。
     _invalidate_candidate_cache()
-    await _safe_send(bot,f'已删除【{role_name}】老婆图片：{hash_id}')
+    await _safe_send(bot, f'已删除【{role_name}】{mode.title}图片：{hash_id}')
 
 
-# 以下命令注册共用同一批处理函数，差异仅在于触发词与是否走正则：
-# 正则形式用于从「删除老婆 <角色名>」中提取角色名，前缀形式则用于其余固定语法。
-@custom_role_sv.on_prefix(('创建老婆', '老婆创建'), block=True)
-async def custom_wife_create(bot: Bot, ev: Event) -> None:
-    await _send_create_custom_wife_role(bot, ev)
+def _register_custom_role_commands(target: CustomRoleTarget) -> None:
+    """为一个游戏登记整套自定义角色命令。
 
+    五个游戏的命令词由 `custom_targets` 统一生成，这里只做绑定：手写五套装饰器极易
+    漏掉某个词，或在两个游戏间写出互相遮蔽的前缀。函数名带目标 key，便于日志与
+    异常栈定位到具体游戏。
+    """
+    key = target.key
 
-@image_upload_sv.on_prefix(('上传老婆图片', '老婆上传图片'), block=True)
-async def custom_wife_upload(bot: Bot, ev: Event) -> None:
-    await _send_upload_custom_wife_images(bot, ev)
+    async def create(bot: Bot, ev: Event) -> None:
+        await _send_create_custom_wife_role(bot, ev, key)
 
+    async def upload(bot: Bot, ev: Event) -> None:
+        await _send_upload_custom_wife_images(bot, ev, key)
 
-@custom_role_sv.on_prefix(('查看老婆图片', '老婆图片列表', '老婆图片'), block=True)
-async def custom_wife_image_list(bot: Bot, ev: Event) -> None:
-    await _send_custom_wife_image_list(bot, ev)
+    async def image_list(bot: Bot, ev: Event) -> None:
+        await _send_custom_wife_image_list(bot, ev, key)
 
+    async def delete_image(bot: Bot, ev: Event) -> None:
+        await _send_delete_custom_wife_image(bot, ev, key)
 
-@custom_role_sv.on_prefix(('删除老婆图片', '老婆删除图片', '老婆删图片'), block=True)
-async def custom_wife_delete_image(bot: Bot, ev: Event) -> None:
-    await _send_delete_custom_wife_image(bot, ev)
+    async def confirm_delete(bot: Bot, ev: Event) -> None:
+        await _send_confirm_delete_custom_wife_role(bot, ev, key)
 
+    async def cancel_delete(bot: Bot, ev: Event) -> None:
+        await _send_cancel_delete_custom_wife_role(bot, ev, key)
 
-@custom_role_sv.on_fullmatch(('确认删除老婆', '老婆删除确认'), block=True)
-async def custom_wife_confirm_delete(bot: Bot, ev: Event) -> None:
-    await _send_confirm_delete_custom_wife_role(bot, ev)
+    async def delete_role(bot: Bot, ev: Event) -> None:
+        await _send_request_delete_custom_wife_role(bot, ev, key)
 
+    for func, name in (
+        (create, 'create'),
+        (upload, 'upload'),
+        (image_list, 'image_list'),
+        (delete_image, 'delete_image'),
+        (confirm_delete, 'confirm_delete'),
+        (cancel_delete, 'cancel_delete'),
+        (delete_role, 'delete_role'),
+    ):
+        func.__name__ = f'custom_{key}_{name}'
 
-@custom_role_sv.on_fullmatch(('取消删除老婆', '老婆删除取消'), block=True)
-async def custom_wife_cancel_delete(bot: Bot, ev: Event) -> None:
-    await _send_cancel_delete_custom_wife_role(bot, ev)
-
-
-@custom_role_sv.on_regex(r'^(?:删除老婆|老婆删除)(?!图片|确认|取消)(?P<role>.+)$', block=True)
-async def custom_wife_delete_role(bot: Bot, ev: Event) -> None:
-    # 负向先行断言排除「删除老婆图片/确认/取消」：这三者由更具体的命令处理，
+    custom_role_sv.on_prefix(target.create_words, block=True)(create)
+    # 上传走独立的图片上传 SV：单独列出便于控制台按「图片上传」维度开关
+    image_upload_sv.on_prefix(target.upload_words, block=True)(upload)
+    custom_role_sv.on_prefix(target.list_words, block=True)(image_list)
+    custom_role_sv.on_prefix(target.delete_image_words, block=True)(delete_image)
+    # 裸命令兜底：core 的 prefix 匹配要求消息严格长于命令词（trigger._check_prefix），
+    # 只发「创建鸣潮老婆」而不跟角色名时不会命中任何触发器，用户看到的是机器人没反应。
+    # 同一处理器再登记一份 fullmatch，缺少参数时也能拿到用法提示。
+    custom_role_sv.on_fullmatch(target.create_words, block=True)(create)
+    image_upload_sv.on_fullmatch(target.upload_words, block=True)(upload)
+    custom_role_sv.on_fullmatch(target.list_words, block=True)(image_list)
+    custom_role_sv.on_fullmatch(target.delete_image_words, block=True)(delete_image)
+    custom_role_sv.on_fullmatch(target.confirm_words, block=True)(confirm_delete)
+    custom_role_sv.on_fullmatch(target.cancel_words, block=True)(cancel_delete)
+    # 负向先行断言排除「图片/确认/取消」：这三者由更具体的命令处理，
     # 若不排除，它们会被本条正则先行匹配并把「图片」当成角色名。
-    await _send_request_delete_custom_wife_role(bot, ev)
+    # 鸣潮同时登记了带/不带「鸣潮」的两条正则，逐条绑定到同一处理器
+    # （两条都含 role 组，处理器只从 ev.regex_dict 取值，不关心命中的是哪条）。
+    for pattern in target.delete_role_patterns:
+        custom_role_sv.on_regex(pattern, block=True)(delete_role)
 
+
+for _target in CUSTOM_ROLE_TARGETS.values():
+    _register_custom_role_commands(_target)

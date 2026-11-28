@@ -69,13 +69,18 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
             'specify_wife_sv',
             'assign_wife_sv',
             'assign_husband_sv',
-            'image_upload_sv',
             'custom_role_sv',
             'loli_manage_sv',
         ):
             with self.subTest(sv=sv_var):
                 self.assertEqual(svs[sv_var].pm, 1)
                 self.assertEqual(svs[sv_var].priority, 2)
+
+        # 上传对所有人开放（pm=6），准入改由审核队列把关；审核设置仍留在超管层
+        self.assertEqual(svs['image_upload_sv'].pm, 6)
+        self.assertEqual(svs['review_sv'].pm, 6)
+        self.assertEqual(svs['review_admin_sv'].pm, 1)
+        self.assertEqual(svs['review_view_sv'].pm, 6)
 
         for open_sv in (
             'daily_wife_sv',
@@ -104,6 +109,12 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
             'logger': Mock(),
             '_daily_item_title': lambda mode: '老婆',
             '_is_master': lambda ev: False,
+            '_is_specify_free': lambda ev: False,
+            '_cfg': lambda key: None,
+            '_get_balance': AsyncMock(return_value=1000),
+            '_spend_points': AsyncMock(return_value=True),
+            '_add_points': AsyncMock(),
+            '_daily_reward_text': AsyncMock(return_value=''),
             '_cfg_bool': lambda key, default=False: False,
             '_normalize_role_name': lambda name: name.strip(),
             '_load_candidates': AsyncMock(return_value=((role,), None)),
@@ -117,7 +128,7 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
             '_safe_send': safe_send,
         }
         handler = _extract_async_function(DAILY_PATH, '_send_daily_wife', namespace)
-        ev = SimpleNamespace(user_id='30001', group_id='100', user_pm=6)
+        ev = SimpleNamespace(user_id='30001', group_id='100', user_pm=6, bot_id='onebot')
 
         await handler(object(), ev, mode='wife', specified_name='今汐')
 
@@ -159,6 +170,21 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
         safe_send.assert_not_awaited()
         save_records.assert_awaited_once()
         send_role.assert_awaited_once()
+
+
+class SpecifyChargeRefundTests(unittest.TestCase):
+    """指定费用必须与「是否真的抽到了指定角色」绑定。
+
+    扣费在锁外、落库在锁内，同一用户并发两条「今日老婆 X」时，后到的那条会拿到
+    先落库的记录：若不比对角色名就保留扣费，用户花了积分却得到另一个角色。
+    """
+
+    def test_refunds_when_existing_record_is_not_the_specified_role(self) -> None:
+        source = DAILY_PATH.read_text(encoding='utf-8-sig')
+        marker = 'record.name != specified_role.name'
+        self.assertIn(marker, source)
+        block = source[source.index(marker):]
+        self.assertIn('await _add_points(ev.user_id, ev.bot_id, _SPECIFY_COST)', block[:800])
 
 
 if __name__ == '__main__':

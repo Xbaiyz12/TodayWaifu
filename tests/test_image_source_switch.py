@@ -268,6 +268,7 @@ class NteBehaviourTests(unittest.TestCase):
                 '_resolve_role_map_path': lambda mode: Path('role_id_map.json'),
                 '_load_role_map': lambda path, mode: {'1001': '角色A'},
                 '_is_excluded_nte_role': lambda name: False,
+                '_role_id_sort_key': _extract_function(PACKAGE / 'roles.py', '_role_id_sort_key', {}),
                 '_resolve_nte_custom_panel_root': lambda: None,
                 '_resolve_nte_default_panel_root': lambda: None,
                 '_nte_static_resource_roots': lambda: (),

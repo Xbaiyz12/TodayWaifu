@@ -4,15 +4,19 @@
 使当天的重复离婚、被抢、被送等判断仍能读到记录本身。若直接删除记录，后续命令将
 无法区分「今天没抽过」与「抽过但已离婚」，只能给出错误提示。
 """
+
 from __future__ import annotations
 
 import time
 
+from .favor import penalize_divorce
+from .points import _add_points, _get_balance, _spend_points
 from .shared import (
     LOG_PREFIX,
     Bot,
     Event,
     logger,
+    _set_card,
     _user_key,
     _safe_send,
     divorce_sv,
@@ -22,6 +26,7 @@ from .shared import (
     _load_daily_context,
     _save_daily_records,
 )
+from .constants import _cfg
 
 # 同一语义提供多组命令写法：各平台用户习惯不同（「离婚」「和老婆离婚」「今日老婆离婚」
 # 都在实际使用中出现），全部列入匹配集合，避免用户因措辞差异而收不到响应。
@@ -58,6 +63,10 @@ SHOTA_DIVORCE_COMMANDS = (
 # 异环与战双只有固定入口，不提供「今日」前缀变体：其标题本身已足够具体。
 NTE_DIVORCE_COMMANDS = ('异环老婆离婚', '离婚异环老婆')
 PGR_DIVORCE_COMMANDS = ('战双老婆离婚', '离婚战双老婆')
+# 终末地与白银之城没有官方图库，但同样需要「不满意就换一个」的出口，
+# 否则抽到不想要的角色只能等到次日。
+ENDFIELD_DIVORCE_COMMANDS = ('终末地老婆离婚', '离婚终末地老婆')
+SILVER_DIVORCE_COMMANDS = ('白银之城老婆离婚', '离婚白银之城老婆')
 
 
 def _divorce_result_name(kind: str, name: str) -> str:
@@ -83,14 +92,14 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
         'shota': '正太',
         'nte': '异环老婆',
         'pgr': '战双老婆',
+        'endfield': '终末地老婆',
+        'silver': '白银之城老婆',
     }[kind]
-    logger.info(
-        f'{LOG_PREFIX} 用户 {ev.user_id} 在群 {ev.group_id or "direct"} '
-        f'发起{title}离婚'
-    )
+    logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 在群 {ev.group_id or "direct"} 发起{title}离婚')
 
     response: str | None = None
     result_name = ''
+    divorced_role_name = ''
     # 读取、校验与写回必须在同一把上下文锁内完成。若在锁外读取、锁内仅写回，
     # 两个并发离婚请求会各自读到「未离婚」并先后写盘，用户收到两次成功提示，
     # 且第二次写入基于已过期的快照，可能覆盖期间发生的抢/送结果。
@@ -105,9 +114,7 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
             if isinstance(safe_record, dict) and str(safe_record.get('name') or '').strip():
                 bucket_name = 'safe_wives'
                 record = safe_record
-        cmd_text = str(
-            getattr(ev, 'command', '') or getattr(ev, 'text', '') or getattr(ev, 'raw_text', '')
-        ).strip()
+        cmd_text = str(getattr(ev, 'command', '') or getattr(ev, 'text', '') or getattr(ev, 'raw_text', '')).strip()
         is_member_cmd = kind == 'wife' and '群友' in cmd_text
         if is_member_cmd:
             marry_record = context.get('marry_members', {}).get(user_key)
@@ -158,9 +165,17 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
             updated_record['divorced_at'] = int(time.time())
             await _save_daily_records(ev, [(bucket_name, user_key, updated_record)])
             result_name = _divorce_result_name(kind, str(record['name']))
+            # 好感度用原始角色名作键，不能用展示名（萝莉/正太会被改写成类型名）。
+            divorced_role_name = str(record['name'])
 
     # 消息发送放在锁外：网络往返耗时不可控，持锁发送会阻塞同上下文的所有命令
-    #（包括抽卡与赠送），把这些请求一起拖慢。
+    # （包括抽卡与赠送），把这些请求一起拖慢。
+    if result_name:
+        # 锁定保护绑定在「当前这段婚姻」上，离婚后应随之失效，不能延续到新抽到的老婆。
+        await _set_card(ev, user_key, 'locked', False)
+        # 离婚让该角色对提出者降好感；只有带角色名的条目才计入，萝莉/正太/群友不参与。
+        if kind in ('wife', 'husband', 'nte', 'pgr') and divorced_role_name:
+            await penalize_divorce(user_key, ev.bot_id, divorced_role_name)
     if response is not None:
         return await _safe_send(bot, response)
     await _safe_send(bot, f'已经和今天的{item_title}离婚：{result_name}。')
@@ -259,3 +274,126 @@ async def divorce_nte(bot: Bot, ev: Event) -> None:
 )
 async def divorce_pgr(bot: Bot, ev: Event) -> None:
     await _send_divorce(bot, ev, 'pgr')
+
+
+@divorce_sv.on_fullmatch(
+    ENDFIELD_DIVORCE_COMMANDS,
+    block=True,
+    to_ai="""结束当前用户今天的终末地老婆婚姻关系。
+    当用户说“终末地老婆离婚”“离婚终末地老婆”时调用。
+
+    Args:
+        text: 无需参数，留空即可
+    """,
+    covers=['结束今日终末地老婆婚姻关系'],
+    aliases=['今日老婆·终末地老婆离婚'],
+)
+async def divorce_endfield(bot: Bot, ev: Event) -> None:
+    await _send_divorce(bot, ev, 'endfield')
+
+
+@divorce_sv.on_fullmatch(
+    SILVER_DIVORCE_COMMANDS,
+    block=True,
+    to_ai="""结束当前用户今天的白银之城老婆婚姻关系。
+    当用户说“白银之城老婆离婚”“离婚白银之城老婆”时调用。
+
+    Args:
+        text: 无需参数，留空即可
+    """,
+    covers=['结束今日白银之城老婆婚姻关系'],
+    aliases=['今日老婆·白银之城老婆离婚'],
+)
+async def divorce_silver(bot: Bot, ev: Event) -> None:
+    await _send_divorce(bot, ev, 'silver')
+
+
+# ── 换老婆（扣除积分，直接替换当前老婆并重新抽取） ──────────────────────────
+
+# 缺省消耗；实际取值由配置 DailyWifeRerollCost 决定。
+_REROLL_COST = 10
+
+
+def _reroll_cost() -> int:
+    """换老婆消耗；非法配置回落到 _REROLL_COST。"""
+    try:
+        return max(0, int(_cfg('DailyWifeRerollCost') or _REROLL_COST))
+    except (TypeError, ValueError):
+        return _REROLL_COST
+
+
+REROLL_COMMANDS = ('换老婆', '换今日老婆', '重新抽老婆', '换个老婆')
+
+
+async def _send_reroll_wife(bot: Bot, ev: Event) -> None:
+    """换老婆：删当前记录 + 扣积分 + 重抽。
+
+    校验分两段：锁外先做「有没有老婆 / 候选池是否可用 / 余额是否足够」的快速判定与扣费，
+    锁内再复核一次状态才真正删除。复核不可省略——扣费与删除之间的窗口足够让老婆被抢走
+    或被送出，此时删除会抹掉留痕并绕过补偿重抽的限制。
+    """
+    from .daily import _send_daily_wife
+    from .shared import _filter_by_mode, _load_candidates
+
+    user_key = _user_key(ev)
+    context = await _load_daily_context(ev)
+    bucket = _daily_bucket_name('wife')
+    current = context[bucket].get(user_key)
+
+    if not isinstance(current, dict) or _wife_state(current) != 'owned':
+        return await _safe_send(bot, '你今天还没有老婆，先抽一个再换吧～')
+
+    # 候选池为空时重抽必然失败，必须先拦在扣费之前，否则用户既扣分又丢老婆。
+    candidates, error = await _load_candidates('wife')
+    if error or not candidates or not _filter_by_mode(candidates, 'wife'):
+        return await _safe_send(bot, error or '现在没有可用的老婆角色，稍后再试试吧～')
+
+    try:
+        balance = await _get_balance(ev.user_id, ev.bot_id)
+    except RuntimeError as exc:
+        return await _safe_send(bot, str(exc))
+
+    if balance < _reroll_cost():
+        return await _safe_send(bot, f'积分不够哦，换老婆需要 {_reroll_cost()} 分，你还有 {balance} 分。')
+
+    spent = await _spend_points(ev.user_id, ev.bot_id, _reroll_cost())
+    if not spent:
+        return await _safe_send(bot, '兑换失败，积分可能刚刚被用掉了，稍后再试试。')
+
+    # 删记录必须在锁内复核：从扣费到这里之间，老婆可能已被抢走、送出或离婚。直接删除会
+    # 连带抹掉 stolen_by 之类的留痕，等于让被抢的人花积分洗掉「被抢」状态再抽一个全新的，
+    # 绕过补偿重抽的限制。复核不通过时把积分退回，用户不会为一次没生效的操作付费。
+    removed = False
+    async with _daily_context_lock(ev):
+        context = await _load_daily_context(ev)
+        current = context[bucket].get(user_key)
+        if isinstance(current, dict) and _wife_state(current) == 'owned':
+            # 删除记录而非标记离婚，使 _send_daily_wife 走新建分支。
+            await _save_daily_records(ev, [], deletes=[(bucket, user_key)])
+            removed = True
+
+    if not removed:
+        await _add_points(ev.user_id, ev.bot_id, _reroll_cost())
+        return await _safe_send(bot, '老婆状态刚刚发生变化，换老婆未生效，积分已退回～')
+
+    # 锁定状态跟随旧老婆失效：否则新抽到的老婆会在同一天免费继承保护。
+    await _set_card(ev, user_key, 'locked', False)
+
+    await _safe_send(bot, f'已消耗 {_reroll_cost()} 积分，正在为你重新抽取老婆…')
+    await _send_daily_wife(bot, ev, 'wife')
+
+
+@divorce_sv.on_fullmatch(
+    REROLL_COMMANDS,
+    block=True,
+    to_ai="""消耗积分删除当前老婆并重新抽取（消耗量见配置「换老婆消耗积分」）。
+    当用户说“换老婆”“重新抽老婆”时调用。
+
+    Args:
+        text: 无需参数，留空即可
+    """,
+    covers=['消耗积分重新抽取今日老婆'],
+    aliases=['今日老婆·换老婆', '今日老婆·重新抽老婆'],
+)
+async def reroll_wife(bot: Bot, ev: Event) -> None:
+    await _send_reroll_wife(bot, ev)

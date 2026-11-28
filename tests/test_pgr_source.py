@@ -26,18 +26,10 @@ class PgrFeatureSourceTests(unittest.TestCase):
         self.assertIn("'DailyWifeApiUrl'", config)
         self.assertIn("'DailyWifePgrTextTemplate'", config)
         self.assertTrue(
-            any(
-                isinstance(node, ast.AsyncFunctionDef)
-                and node.name == 'daily_pgr_wife'
-                for node in tree.body
-            )
+            any(isinstance(node, ast.AsyncFunctionDef) and node.name == 'daily_pgr_wife' for node in tree.body)
         )
         self.assertTrue(
-            any(
-                isinstance(node, ast.AsyncFunctionDef)
-                and node.name == 'daily_pgr_wife_prefix'
-                for node in tree.body
-            )
+            any(isinstance(node, ast.AsyncFunctionDef) and node.name == 'daily_pgr_wife_prefix' for node in tree.body)
         )
         self.assertIn("('今日战双老婆', 'jrzslp')", source)
         self.assertIn("('上传战双老婆图片', '战双老婆上传图片')", source)
@@ -59,16 +51,23 @@ class PgrFeatureSourceTests(unittest.TestCase):
         self.assertIn('await _send_role_image(', source)
 
     def test_all_image_uploads_share_image_upload_sv(self) -> None:
-        # 三条上传链路（自定义、萝莉、战双）必须共用同一 `image_upload_sv`（默认 pm=1）：
-        # 任一处脱离该服务都会绕开统一的上传权限控制。
+        # 三条上传链路（自定义、萝莉、战双）必须共用同一 `image_upload_sv`：
+        # 任一处脱离该服务，都会绕开统一的「先暂存、再审核」流程。
         shared = (ROOT / 'TodayWaifu' / 'shared.py').read_text(encoding='utf-8-sig')
         custom = (ROOT / 'TodayWaifu' / 'custom_role.py').read_text(encoding='utf-8-sig')
         loli = (ROOT / 'TodayWaifu' / 'loli.py').read_text(encoding='utf-8-sig')
         pgr = (ROOT / 'TodayWaifu' / 'pgr.py').read_text(encoding='utf-8-sig')
 
-        self.assertIn("image_upload_sv = SV('今日老婆-图片上传', pm=1, priority=2)", shared)
+        # 上传对所有人开放，故不设 pm；能否入库改由审核队列决定，而不是上传者身份
+        self.assertIn("image_upload_sv = SV('今日老婆-图片上传', priority=2)", shared)
+        self.assertNotIn("SV('今日老婆-图片上传', pm=", shared)
+        # 五套自定义指令由循环动态绑定，因此断言注册动作而非装饰器文本；
+        # 萝莉/战双走 on_command，自定义走 on_prefix，注册形式不同但都必须挂在同一个 SV 上
         for source in (custom, loli, pgr):
-            self.assertIn('@image_upload_sv.', source)
+            self.assertIn('image_upload_sv.on_', source)
+        # 三个入口都要经过审核队列，否则放开权限就等于绕过审核直接入库
+        for source in (custom, loli, pgr):
+            self.assertIn('_submit_to_review(', source)
 
     def test_pgr_upload_requires_existing_role_directory(self) -> None:
         # 上传只允许写入已存在的角色目录，且禁止在此处 mkdir：允许按用户输入创建目录，
@@ -86,32 +85,29 @@ class PgrFeatureSourceTests(unittest.TestCase):
         # 校验——它是离婚后重抽能生效、且不会复用旧记录的关键。
         #
         # shared 已按职责拆分，故扫描整个 TodayWaifu 包而非单文件。
-        shared = '\n'.join(
-            path.read_text(encoding='utf-8-sig') for path in sorted((ROOT / 'TodayWaifu').glob('*.py'))
-        )
+        shared = '\n'.join(path.read_text(encoding='utf-8-sig') for path in sorted((ROOT / 'TodayWaifu').glob('*.py')))
         metadata = (ROOT / 'TodayWaifu' / 'kind_metadata.py').read_text(encoding='utf-8-sig')
         source = (ROOT / 'TodayWaifu' / 'pgr.py').read_text(encoding='utf-8-sig')
 
-        self.assertIn("for kind in ALL_DAILY_RECORD_KINDS", shared)
-        self.assertIn("context.setdefault(_daily_bucket_name(kind), {})", shared)
-        self.assertIn('bucket="pgr_wives"', metadata)
+        self.assertIn('for kind in ALL_DAILY_RECORD_KINDS', shared)
+        self.assertIn('context.setdefault(_daily_bucket_name(kind), {})', shared)
+        self.assertIn("bucket='pgr_wives'", metadata)
         self.assertIn("_cfg('DailyWifePgrGalleryPath')", shared)
         self.assertIn("_daily_rng(ev, key, 'pgr_wife')", source)
-        self.assertIn("Path(record.image).is_file()", source)
+        self.assertIn('Path(record.image).is_file()', source)
         self.assertIn("_wife_state(existing_raw) != 'owned'", source)
         self.assertIn('写入前发现已离手的战双老婆记录，拒绝覆盖', source)
         self.assertIn("_get_other_daily_wife_name(ev, 'pgr')", source)
         self.assertIn('不要贪心！', source)
 
     def test_daily_wife_variants_share_an_exclusive_daily_choice(self) -> None:
-        # 三个游戏共用同一条互斥规则：用户当天已在任一模式获得老婆，另一模式必须提示
+        # 五个游戏共用同一条互斥规则：用户当天已在任一模式获得老婆，另一模式必须提示
         # 「不要贪心」而非再发一位。该提示属用户可见文案，不得改写。
-        shared = '\n'.join(
-            path.read_text(encoding='utf-8-sig') for path in sorted((ROOT / 'TodayWaifu').glob('*.py'))
-        )
+        # 终末地与白银之城虽无官方图库，仍属老婆池，漏登记会让用户同时持有四个老婆。
+        shared = '\n'.join(path.read_text(encoding='utf-8-sig') for path in sorted((ROOT / 'TodayWaifu').glob('*.py')))
         daily = (ROOT / 'TodayWaifu' / 'daily.py').read_text(encoding='utf-8-sig')
 
-        self.assertIn("DAILY_WIFE_KINDS = ('wife', 'nte', 'pgr')", shared)
+        self.assertIn("DAILY_WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')", shared)
         self.assertIn('_get_other_daily_wife_name(ev, mode)', daily)
         self.assertIn('不要贪心！', daily)
 
@@ -122,27 +118,31 @@ class PgrFeatureSourceTests(unittest.TestCase):
         daily_source = (ROOT / 'TodayWaifu' / 'daily.py').read_text(encoding='utf-8-sig')
         pgr_source = (ROOT / 'TodayWaifu' / 'pgr.py').read_text(encoding='utf-8-sig')
 
-        daily_function = ast.get_source_segment(
-            daily_source,
-            next(
-                node
-                for node in ast.parse(daily_source).body
-                if isinstance(node, ast.AsyncFunctionDef)
-                and node.name == '_send_daily_wife'
-            ),
-        ) or ''
-        pgr_function = ast.get_source_segment(
-            pgr_source,
-            next(
-                node
-                for node in ast.parse(pgr_source).body
-                if isinstance(node, ast.AsyncFunctionDef)
-                and node.name == '_send_daily_pgr_wife'
-            ),
-        ) or ''
+        daily_function = (
+            ast.get_source_segment(
+                daily_source,
+                next(
+                    node
+                    for node in ast.parse(daily_source).body
+                    if isinstance(node, ast.AsyncFunctionDef) and node.name == '_send_daily_wife'
+                ),
+            )
+            or ''
+        )
+        pgr_function = (
+            ast.get_source_segment(
+                pgr_source,
+                next(
+                    node
+                    for node in ast.parse(pgr_source).body
+                    if isinstance(node, ast.AsyncFunctionDef) and node.name == '_send_daily_pgr_wife'
+                ),
+            )
+            or ''
+        )
 
         for source in (daily_function, pgr_function):
-            self.assertIn("is_master = _is_master(ev)", source)
+            self.assertIn('is_master = _is_master(ev)', source)
             self.assertIn("_cfg_bool('DailyWifeDebugMode', False) and is_master", source)
             self.assertLess(source.index('is_debug_active ='), source.index('_get_other_daily_wife_name('))
             self.assertIn('if not is_transient_draw:', source)
@@ -167,23 +167,26 @@ class PgrFeatureSourceTests(unittest.TestCase):
         # 调试抽取必须走随机挑选且不写库，同时保留指定名字的精确匹配入口：
         # 若误用 _ensure_daily_pgr_wife_record，主人每次调试都会占掉当天的唯一名额。
         source = (ROOT / 'TodayWaifu' / 'pgr.py').read_text(encoding='utf-8-sig')
-        function = ast.get_source_segment(
-            source,
-            next(
-                node
-                for node in ast.parse(source).body
-                if isinstance(node, ast.AsyncFunctionDef)
-                and node.name == '_send_daily_pgr_wife'
-            ),
-        ) or ''
+        function = (
+            ast.get_source_segment(
+                source,
+                next(
+                    node
+                    for node in ast.parse(source).body
+                    if isinstance(node, ast.AsyncFunctionDef) and node.name == '_send_daily_pgr_wife'
+                ),
+            )
+            or ''
+        )
 
         self.assertIn('if is_transient_draw:', function)
         self.assertIn('_load_pgr_wife_candidates()', function)
         self.assertIn('_pgr_candidates_by_name(candidates, specified_name)', function)
         self.assertIn('战双老婆图库中没有角色', function)
         self.assertIn('_pick_role_record(candidates, random)', function)
+        # 扣费后仍走原来的落库抽取路径
         self.assertIn(
-            'else:\n        record = await _ensure_daily_pgr_wife_record(ev, specified_role=specified_role)',
+            'record = await _ensure_daily_pgr_wife_record(ev, specified_role=specified_role)',
             function,
         )
 
@@ -191,15 +194,17 @@ class PgrFeatureSourceTests(unittest.TestCase):
         # 带参前缀命令把原文交给指定匹配：参数解析若在此处截断或改写，
         # 含空格与特殊字符的角色名将永远匹配不到。
         source = (ROOT / 'TodayWaifu' / 'pgr.py').read_text(encoding='utf-8-sig')
-        function = ast.get_source_segment(
-            source,
-            next(
-                node
-                for node in ast.parse(source).body
-                if isinstance(node, ast.AsyncFunctionDef)
-                and node.name == 'daily_pgr_wife_prefix'
-            ),
-        ) or ''
+        function = (
+            ast.get_source_segment(
+                source,
+                next(
+                    node
+                    for node in ast.parse(source).body
+                    if isinstance(node, ast.AsyncFunctionDef) and node.name == 'daily_pgr_wife_prefix'
+                ),
+            )
+            or ''
+        )
 
         self.assertIn("str(ev.text or '').strip()", function)
 
@@ -208,15 +213,17 @@ class PgrFeatureSourceTests(unittest.TestCase):
         # 不同图库来源对间隔号等写法不一致，逐字比较会把同一角色判成未命中；
         # 而包含匹配会让「心」命中「鉴心」（b915108 修正的正是台词库同类问题）。
         source = (ROOT / 'TodayWaifu' / 'pgr.py').read_text(encoding='utf-8-sig')
-        function = ast.get_source_segment(
-            source,
-            next(
-                node
-                for node in ast.parse(source).body
-                if isinstance(node, ast.FunctionDef)
-                and node.name == '_pgr_candidates_by_name'
-            ),
-        ) or ''
+        function = (
+            ast.get_source_segment(
+                source,
+                next(
+                    node
+                    for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name == '_pgr_candidates_by_name'
+                ),
+            )
+            or ''
+        )
 
         self.assertIn('_normalize_role_name(specified_name).casefold()', function)
         self.assertIn('_normalize_role_name(candidate.name).casefold() == target', function)

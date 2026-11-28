@@ -14,6 +14,7 @@ import re
 import time
 import random
 
+from .points import _add_points, _get_balance, _spend_points
 from .shared import (
     LOG_PREFIX,
     LIST_FORWARD_THRESHOLD,
@@ -44,6 +45,7 @@ from .shared import (
     name_from_event,
     specify_wife_sv,
     _has_active_wife,
+    _is_specify_free,
     _load_candidates,
     _send_role_image,
     daily_husband_sv,
@@ -53,6 +55,8 @@ from .shared import (
     _record_from_dict,
     assign_husband_sv,
     daily_nte_wife_sv,
+    daily_endfield_wife_sv,
+    daily_silver_wife_sv,
     _daily_bucket_name,
     _husband_available,
     _pick_group_member,
@@ -74,7 +78,14 @@ from .shared import (
     _get_event_target_user_id,
     _get_other_daily_wife_name,
     _send_marry_member_result_image,
+    default_game_sv,
+    default_game_view_sv,
+    DailyWifeConfig,
+    default_wife_mode,
+    DEFAULT_WIFE_GAME_MODES,
+    default_wife_game_label,
 )
+from .daily_reward import _daily_reward_text
 
 
 def _build_text(role: RoleCandidate, mode: str = 'wife', user_id: str = '') -> str:
@@ -300,19 +311,18 @@ def _wife_list_text_from_items(title_text: str, items: list[tuple[int, str, str]
     return '\n'.join(lines)
 
 
-async def _wife_list_text(ev: Event, mode: str = 'wife') -> str:
-    title_text, items = await _wife_list_items(ev, mode)
-    return _wife_list_text_from_items(title_text, items)
-
-
 async def _send_record_image(
     bot: Bot,
     record: WifeRecord,
     mode: str = 'wife',
     user_id: str | int | None = None,
     is_group: bool = True,
+    extra_line: str = '',
 ) -> None:
     text = _record_text(record, mode, str(user_id or '')) if bool(_cfg('DailyWifeSendText')) else None
+    # 奖励提示与抽卡结果合并成同一条文案：单独发一条会割裂图片与文字，群里显得啰嗦。
+    if text is not None and extra_line:
+        text = f'{text}\n{extra_line}'
     if record.record_type == 'member':
         # 群友记录存的是头像地址而非本地路径（头像不落盘），故走专门的取图发送路径
         await _send_member_daily_image(
@@ -334,12 +344,23 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
 
     is_master = _is_master(ev)
     is_debug_active = _cfg_bool('DailyWifeDebugMode', False) and is_master
+    # 入口权限由 SV 决定（代码默认 pm=1，本机部署配置为 6 即所有人可用）；进入之后只有
+    # 核心配置 masters 名单内的用户免费，其余用户（含超管）按 DailyWifeSpecifyCost 扣积分。
+    specify_free = _is_specify_free(ev)
     specified_name = _normalize_role_name(specified_name)
     # Debug 模式下仅做临时预览、不落库；指定角色同样写入每日记录，
     # 以便与普通抽取共享同一套每日唯一性与跨日重置语义。
     is_transient_draw = is_debug_active
 
     specified_role: RoleCandidate | None = None
+    # 指定老婆积分消耗：主人名单免费，其余用户消耗 DailyWifeSpecifyCost（缺省 100）。
+    # 扣费必须排在校验之后（角色存在、未持有老婆、候选可用），否则输入错误也会白扣。
+    try:
+        _SPECIFY_COST = max(0, int(_cfg('DailyWifeSpecifyCost') or 100))
+    except (TypeError, ValueError):
+        _SPECIFY_COST = 100
+    specify_charged = False
+
     if specified_name and not is_transient_draw:
         candidates, error = await _load_candidates(mode)
         if error or not candidates:
@@ -516,14 +537,40 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
             logger.warning(f'{LOG_PREFIX} Debug 抽取没有可用图片')
             return await _safe_send(bot, f'没有找到可用的{title}角色。')
     else:
+        # 走到这里代表角色已确认、当日无冲突，此时才扣指定费用。
+        if specified_name and specified_role is not None and not specify_free:
+            try:
+                balance = await _get_balance(ev.user_id, ev.bot_id)
+            except RuntimeError as exc:
+                return await _safe_send(bot, str(exc))
+            if balance < _SPECIFY_COST:
+                return await _safe_send(
+                    bot,
+                    f'指定{title}需要 {_SPECIFY_COST} 积分（主人免费），你还有 {balance} 分。',
+                )
+            if not await _spend_points(ev.user_id, ev.bot_id, _SPECIFY_COST):
+                return await _safe_send(bot, '兑换失败，积分可能刚刚被用掉了，稍后再试试。')
+            specify_charged = True
+
         record = await _ensure_daily_wife_record(ev, mode=mode, specified_role=specified_role)
         if record is None:
+            if specify_charged:
+                await _add_points(ev.user_id, ev.bot_id, _SPECIFY_COST)
             if specified_role is not None:
                 return await _safe_send(
                     bot,
                     f'未找到“{specified_role.name}”可用的{title}图片。',
                 )
             return await _safe_send(bot, f'没有找到可用的{title}角色。')
+        if specify_charged and specified_role is not None and record.name != specified_role.name:
+            # 并发下另一次抽取先落了库，这里拿回的是那条记录：指定并未生效。费用必须退回，
+            # 否则用户花了积分，拿到的却是随机的（或别人抢先抽到并留下的）角色。
+            await _add_points(ev.user_id, ev.bot_id, _SPECIFY_COST)
+            specify_charged = False
+            await _safe_send(
+                bot,
+                f'你今天的{title}已经抽过了，本次指定的 {_SPECIFY_COST} 积分已退回。',
+            )
 
     if record.record_type == 'member':
         member = record.to_member()
@@ -537,7 +584,11 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
             f'{LOG_PREFIX} mode={mode} user={ev.user_id} group={ev.group_id or "direct"} '
             f'role={role.name} ids={role.role_ids} image={record.image} debug={is_debug_active}'
         )
-    await _send_record_image(bot, record, mode, ev.user_id, ev.group_id is not None)
+    # 每日首次有效指令发放积分与好感度；只有带角色名的条目才计入好感度。
+    reward_line = ''
+    if not is_transient_draw and record.record_type != 'member':
+        reward_line = await _daily_reward_text(ev, mode, record.to_role().name)
+    await _send_record_image(bot, record, mode, ev.user_id, ev.group_id is not None, reward_line)
 
 
 def _assignment_role_name(ev: Event, target_user_id: str) -> str:
@@ -678,6 +729,17 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
         return await _safe_send(bot, '这个命令只能在群聊里使用。')
 
     user_key = _user_key(ev)
+
+    async def _show_member(record: WifeRecord) -> None:
+        text = _build_member_text(record.to_member(), 'marry') if bool(_cfg('DailyWifeSendText')) else None
+        return await _send_marry_member_result_image(
+            bot,
+            record.to_member(),
+            text,
+            ev.user_id,
+            ev.group_id is not None,
+        )
+
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         marry_bucket = context.setdefault('marry_members', {})
@@ -687,18 +749,7 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
                 return await _safe_send(bot, '你今天已经和群友离婚了，明天再来吧~')
             existing_record = _record_from_dict(current)
             if existing_record is not None:
-                text = (
-                    _build_member_text(existing_record.to_member(), 'marry')
-                    if bool(_cfg('DailyWifeSendText'))
-                    else None
-                )
-                return await _send_marry_member_result_image(
-                    bot,
-                    existing_record.to_member(),
-                    text,
-                    ev.user_id,
-                    ev.group_id is not None,
-                )
+                return await _show_member(existing_record)
 
     member = await _pick_group_member(ev, _event_rng(ev))
     if member is None:
@@ -711,6 +762,13 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
     record = WifeRecord.from_member(member)
     record_dict = _record_to_dict(record, ev, ev.user_id)
     async with _daily_context_lock(ev):
+        # 选人在锁外完成，期间同一用户可能已并发落库一条记录：此时以先落库的为准，
+        # 否则后到的写入会把记录换掉，用户刚看到的头像与「今日群友」对不上。
+        latest_context = await _load_daily_context(ev)
+        latest = latest_context.setdefault('marry_members', {}).get(user_key)
+        latest_record = _record_from_dict(latest) if isinstance(latest, dict) else None
+        if latest_record is not None and not (isinstance(latest, dict) and latest.get('divorced')):
+            return await _show_member(latest_record)
         await _save_daily_records(ev, [('marry_members', user_key, record_dict)])
 
     text = _build_member_text(member, 'marry') if bool(_cfg('DailyWifeSendText')) else None
@@ -721,6 +779,7 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
         ev.user_id,
         ev.group_id is not None,
     )
+
 
 async def _send_group_member_petpet(bot: Bot, ev: Event) -> list[str] | None:
     """用最近一次娶到的群友头像生成摸头表情包。
@@ -743,6 +802,44 @@ async def _send_group_member_petpet(bot: Bot, ev: Event) -> list[str] | None:
 
     await _send_member_petpet(bot, record.to_member())
     return None
+
+
+_DEFAULT_GAME_ENABLED_KEYS: dict[str, tuple[str, bool]] = {
+    'nte': ('DailyWifeNteEnabled', False),
+    'pgr': ('DailyWifePgrEnabled', True),
+    'endfield': ('DailyWifeEndfieldEnabled', True),
+    'silver': ('DailyWifeSilverEnabled', True),
+}
+
+
+def _default_wife_mode() -> str:
+    """读取「默认老婆」对应的抽取模式。
+
+    所选游戏被关闭时回落到鸣潮，而不是让命令直接无响应：默认值是全局配置，
+    管理员关掉某个作品之后，普通用户不该连「今日老婆」都抽不了。回退只记日志，
+    不额外弹提示——每条抽取命令都附带一句「已回落」会把结果刷得很乱。
+    """
+    mode = default_wife_mode(str(_cfg('DailyWifeDefaultGame') or ''))
+    for key, (enabled_key, enabled_default) in _DEFAULT_GAME_ENABLED_KEYS.items():
+        if mode == key and not _cfg_bool(enabled_key, enabled_default):
+            logger.info(f'{LOG_PREFIX} 默认老婆 {key} 未启用，回落到鸣潮')
+            return 'wife'
+    return mode
+
+
+async def _send_default_daily_wife(bot: Bot, ev: Event, specified_name: str = '') -> list[str] | None:
+    """不带游戏名的「今日老婆」：按配置分发到对应作品的抽取实现。
+
+    战双有独立的抽取流程（自己的扣费、候选与文案），不能走 `_send_daily_wife`，故单独分叉。
+    延迟导入是为了避开 pgr ↔ daily 的循环依赖：pgr 反向引用本模块的 `_build_text`。
+    """
+    mode = _default_wife_mode()
+    if mode == 'pgr':
+        from .pgr import _send_daily_pgr_wife
+
+        await _send_daily_pgr_wife(bot, ev, specified_name)
+        return None
+    return await _send_daily_wife(bot, ev, mode=mode, specified_name=specified_name)
 
 
 async def _send_wife_list(bot: Bot, ev: Event, mode: str = 'wife') -> None:
@@ -783,8 +880,9 @@ async def daily_wife_prefix(bot: Bot, ev: Event) -> list[str] | None:
 
         return await daily_wife_help(bot, ev)
     if specified_name == '列表':
-        return await _send_wife_list(bot, ev, mode='wife')
-    await _send_daily_wife(bot, ev, mode='wife', specified_name=specified_name)
+        # 「今日老婆 列表」与「老婆列表」等价：群维度记录，同样与默认游戏无关
+        return await _send_wife_list(bot, ev)
+    await _send_default_daily_wife(bot, ev, specified_name)
 
 
 @daily_wife_sv.on_fullmatch(
@@ -799,7 +897,8 @@ async def daily_wife_prefix(bot: Bot, ev: Event) -> list[str] | None:
     aliases=['今日老婆·抽老婆', '今日老婆·今日老婆', '今日老婆·娶婆娘'],
 )
 async def daily_wife_full(bot: Bot, ev: Event) -> None:
-    await _send_daily_wife(bot, ev, mode='wife', specified_name='')
+    # 抽取哪个作品由配置 DailyWifeDefaultGame 决定，可用「设置默认老婆」切换
+    await _send_default_daily_wife(bot, ev)
 
 
 @specify_wife_sv.on_prefix(
@@ -834,6 +933,76 @@ async def daily_nte_wife_full(bot: Bot, ev: Event) -> None:
     if not _cfg_bool('DailyWifeNteEnabled', False):
         return
     await _send_daily_wife(bot, ev, mode='nte', specified_name='')
+
+
+@specify_wife_sv.on_prefix(
+    '今日终末地老婆',
+    block=True,
+    to_ai="""为当前用户指定今天的终末地老婆角色。
+    该功能需要先在控制台开启，且角色必须已由管理员上传过图片。
+    仅当用户明确指定了终末地角色名时调用；随机抽取请调用 daily_endfield_wife_full。
+    Args:
+        text: 终末地角色名；需具备「今日老婆-指定老婆」服务权限（默认主人）。
+    """,
+    covers=['按角色名指定当前用户的今日终末地老婆（需指定老婆服务权限）'],
+    aliases=['今日老婆·指定终末地老婆'],
+)
+async def daily_endfield_wife_prefix(bot: Bot, ev: Event) -> None:
+    if not _cfg_bool('DailyWifeEndfieldEnabled', True):
+        return
+    await _send_daily_wife(bot, ev, mode='endfield', specified_name=str(ev.text or '').strip())
+
+
+@daily_endfield_wife_sv.on_fullmatch(
+    '今日终末地老婆',
+    block=True,
+    to_ai="""随机抽取当前用户今天的终末地老婆。
+    该功能需要先在控制台开启；素材来自管理员上传的自定义角色。
+    Args:
+        text: 无需参数，留空。
+    """,
+    covers=['终末地角色每日随机抽取（素材来自自定义上传）'],
+    aliases=['今日老婆·抽终末地老婆', '今日老婆·今日终末地老婆'],
+)
+async def daily_endfield_wife_full(bot: Bot, ev: Event) -> None:
+    if not _cfg_bool('DailyWifeEndfieldEnabled', True):
+        return
+    await _send_daily_wife(bot, ev, mode='endfield', specified_name='')
+
+
+@specify_wife_sv.on_prefix(
+    '今日白银之城老婆',
+    block=True,
+    to_ai="""为当前用户指定今天的白银之城老婆角色。
+    该功能需要先在控制台开启，且角色必须已由管理员上传过图片。
+    仅当用户明确指定了白银之城角色名时调用；随机抽取请调用 daily_silver_wife_full。
+    Args:
+        text: 白银之城角色名；需具备「今日老婆-指定老婆」服务权限（默认主人）。
+    """,
+    covers=['按角色名指定当前用户的今日白银之城老婆（需指定老婆服务权限）'],
+    aliases=['今日老婆·指定白银之城老婆'],
+)
+async def daily_silver_wife_prefix(bot: Bot, ev: Event) -> None:
+    if not _cfg_bool('DailyWifeSilverEnabled', True):
+        return
+    await _send_daily_wife(bot, ev, mode='silver', specified_name=str(ev.text or '').strip())
+
+
+@daily_silver_wife_sv.on_fullmatch(
+    '今日白银之城老婆',
+    block=True,
+    to_ai="""随机抽取当前用户今天的白银之城老婆。
+    该功能需要先在控制台开启；素材来自管理员上传的自定义角色。
+    Args:
+        text: 无需参数，留空。
+    """,
+    covers=['白银之城角色每日随机抽取（素材来自自定义上传）'],
+    aliases=['今日老婆·抽白银之城老婆', '今日老婆·今日白银之城老婆'],
+)
+async def daily_silver_wife_full(bot: Bot, ev: Event) -> None:
+    if not _cfg_bool('DailyWifeSilverEnabled', True):
+        return
+    await _send_daily_wife(bot, ev, mode='silver', specified_name='')
 
 
 @specify_wife_sv.on_prefix(
@@ -896,7 +1065,71 @@ async def daily_normal_wife_list(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·老婆列表', '今日老婆·可抽角色'],
 )
 async def daily_wife_list(bot: Bot, ev: Event) -> None:
+    # 列表内容是「本群每个人今天抽到的老婆」，属于群维度记录，不按作品拆分；
+    # 因此这里刻意不传 mode：传 _default_wife_mode() 只会把 'nte' 之类的值当成
+    # wives 桶（只有 'husband' 会切桶），结果与不传完全相同，却让人误以为列表会按游戏过滤。
     await _send_wife_list(bot, ev)
+
+
+@default_game_view_sv.on_fullmatch(
+    ('默认老婆', '查看默认老婆', '默认老婆游戏'),
+    block=True,
+    to_ai="""查看「今日老婆」当前默认抽取哪个游戏，以及可切换的作品列表。
+    当用户询问“默认老婆是哪个游戏”“怎么改默认老婆”时调用。
+    Args:
+        text: 无需参数，留空。
+    """,
+    covers=['查询默认老婆对应的游戏（配置项 DailyWifeDefaultGame）'],
+    aliases=['今日老婆·默认老婆'],
+)
+async def default_wife_game_view(bot: Bot, ev: Event) -> None:
+    effective = _default_wife_mode()
+    configured = default_wife_mode(str(_cfg('DailyWifeDefaultGame') or ''))
+    lines = [f'当前默认老婆：{default_wife_game_label(effective)}']
+    # 配置值与生效值不一致，说明所选作品被关掉了：必须说清，否则用户会以为设置没保存
+    if effective != configured:
+        lines.append(f'（配置为{default_wife_game_label(configured)}，但该作品未启用，已回落到鸣潮）')
+    lines.append(f'可选：{" / ".join(DEFAULT_WIFE_GAME_MODES)}')
+    lines.append('修改：设置默认老婆 异环')
+    await _safe_send(bot, '\n'.join(lines))
+
+
+@default_game_sv.on_prefix(
+    ('设置默认老婆', '默认老婆设置', '切换默认老婆'),
+    block=True,
+    to_ai="""把「今日老婆」默认抽取的游戏改成指定作品，立即生效。
+    仅当用户明确要切换默认游戏时调用；不能用于抽取角色。
+    Args:
+        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城。
+    """,
+    covers=['修改默认老婆对应的游戏（写入 DailyWifeDefaultGame，立即生效）'],
+    aliases=['今日老婆·设置默认老婆'],
+)
+async def default_wife_game_set(bot: Bot, ev: Event) -> None:
+    raw = str(ev.text or '').strip().strip('"“”‘’')
+    options = ' / '.join(DEFAULT_WIFE_GAME_MODES)
+    if not raw:
+        return await _safe_send(bot, f'请在命令后加上游戏名，例如：设置默认老婆 异环\n可选：{options}')
+    if raw not in DEFAULT_WIFE_GAME_MODES:
+        return await _safe_send(bot, f'不支持的游戏：{raw}\n可选：{options}')
+    # 写入即落盘（StringConfig.set_config 内部会 write_config），无需重启
+    if not DailyWifeConfig.set_config('DailyWifeDefaultGame', raw):
+        return await _safe_send(
+            bot,
+            '保存失败：未找到配置项或配置文件不可写，请检查 data/TodayWaifu/config.json 的权限。',
+        )
+    effective = _default_wife_mode()
+    text = f'默认老婆已设置为：{raw}'
+    # 设置了却抽不到是常见的困惑来源：当场说明会回落到哪个作品，比让用户自己试更省事
+    if default_wife_game_label(effective) != raw:
+        text += f'\n注意：{raw}当前未启用，抽取时会回落到{default_wife_game_label(effective)}；请先在控制台开启它'
+    await _safe_send(bot, text)
+
+
+# 裸命令兜底：core 的 prefix 匹配要求消息严格长于命令词（trigger._check_prefix），
+# 只发「设置默认老婆」不跟游戏名时不会命中任何触发器，看起来像机器人没反应。
+# 同一处理器再登记一份 fullmatch，让「没带参数」也能拿到可选列表。
+default_game_sv.on_fullmatch(('设置默认老婆', '默认老婆设置', '切换默认老婆'), block=True)(default_wife_game_set)
 
 
 @assign_wife_sv.on_prefix(

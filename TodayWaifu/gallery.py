@@ -1,4 +1,5 @@
 """TodayWaifu 的远程图库访问与图片下载。"""
+
 from __future__ import annotations
 
 import json
@@ -7,11 +8,12 @@ import random
 import asyncio
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from gsuid_core.logger import logger
 
 from . import state
+from .net import _open_direct
 from .paths import _role_mode, _role_map_title, _gallery_image_cache_root
 from .roles import (
     _is_excluded_role,
@@ -21,6 +23,7 @@ from .roles import (
     _merge_role_candidates,
     _load_nte_local_candidates,
     _load_pgr_local_candidates,
+    _load_custom_only_candidates,
     _load_custom_upload_candidates,
 )
 from .state import (
@@ -98,6 +101,7 @@ async def _load_pgr_wife_candidates() -> tuple[RoleCandidate, ...]:
     api_url = _pgr_gallery_api_url()
     if api_url:
         try:
+
             async def load_remote() -> tuple[RoleCandidate, ...]:
                 payload = await run_blocking(_fetch_gallery_payload_from_url_sync, api_url)
                 candidates = _parse_pgr_gallery_candidates(payload)
@@ -129,7 +133,10 @@ def _request_headers() -> dict[str, str]:
 
 def _http_get(url: str, *, timeout: int = 15, max_bytes: int = MAX_GALLERY_RESPONSE_BYTES) -> bytes:
     request = Request(url, headers=_request_headers())
-    with urlopen(request, timeout=timeout) as resp:
+    response = _open_direct(request, timeout)
+    if response is None:
+        raise OSError('远程响应类型异常。')
+    with response as resp:
         content_length = resp.headers.get('Content-Length')
         if content_length:
             try:
@@ -180,7 +187,7 @@ def _retry_delay(attempt: int) -> float:
     退避上限用于约束单次等待，避免失败次数增多后等待时间无界增长；抖动的意义在于打散
     重试时刻——否则同一批失败请求会在同一瞬间一起重试，形成同步脉冲，反而加剧上游压力。
     """
-    base = RETRY_BASE_DELAY_SECONDS * (2 ** attempt)
+    base = RETRY_BASE_DELAY_SECONDS * (2**attempt)
     return min(base, RETRY_MAX_DELAY_SECONDS) + random.uniform(0, RETRY_JITTER_SECONDS)
 
 
@@ -206,9 +213,7 @@ def _http_get_with_retry(
     """
     key = _circuit_key(url)
     if not _HTTP_BREAKER.allow(key):
-        raise RuntimeError(
-            f'图库接口连续失败，已熔断 {_HTTP_BREAKER.retry_after(key):.0f} 秒后重试。'
-        )
+        raise RuntimeError(f'图库接口连续失败，已熔断 {_HTTP_BREAKER.retry_after(key):.0f} 秒后重试。')
 
     last_exc: Exception = RuntimeError(f'请求 {url} 失败。')
     for attempt in range(retries + 1):
@@ -364,9 +369,7 @@ def _auth_error_reason(exc: HTTPError, *, what: str) -> str:
 
 def _download_image_sync(url: str) -> bytes:
     try:
-        return _http_get_with_retry(
-            url, timeout=IMAGE_HTTP_TIMEOUT_SECONDS, max_bytes=MAX_IMAGE_RESPONSE_BYTES
-        )
+        return _http_get_with_retry(url, timeout=IMAGE_HTTP_TIMEOUT_SECONDS, max_bytes=MAX_IMAGE_RESPONSE_BYTES)
     except HTTPError as exc:
         if exc.code in {401, 403, 429}:
             raise RuntimeError(_auth_error_reason(exc, what='下载图片')) from exc
@@ -398,6 +401,7 @@ async def _download_image(url: str) -> bytes:
 
     task = _IMAGE_INFLIGHT.get(url)
     if task is None:
+
         async def download() -> bytes:
             async with _IMAGE_DOWNLOAD_SEMAPHORE:
                 # 进入信号量后复查磁盘缓存：等待名额期间同一张图可能已由其它任务写盘，
@@ -408,6 +412,7 @@ async def _download_image(url: str) -> bytes:
                 data = await run_blocking(_download_image_sync, url)
                 await run_blocking(write_url_cache, cache_root, url, data)
                 return data
+
         task = asyncio.create_task(download())
         _IMAGE_INFLIGHT[url] = task
     try:
@@ -522,6 +527,7 @@ async def _load_wuwa_candidates(mode: str = 'wife') -> tuple[tuple[RoleCandidate
     task = _CANDIDATE_INFLIGHT.get(cache_key)
     if task is None:
         generation = state._CANDIDATE_CACHE_GENERATION
+
         async def load() -> tuple[tuple[RoleCandidate, ...] | None, str | None]:
             async with _CANDIDATE_LOAD_SEMAPHORE:
                 result = await _load_wuwa_candidates_uncached(role_mode)
@@ -531,6 +537,7 @@ async def _load_wuwa_candidates(mode: str = 'wife') -> tuple[tuple[RoleCandidate
                 if generation != state._CANDIDATE_CACHE_GENERATION:
                     CANDIDATE_CACHE.pop(cache_key, None)
                 return result
+
         task = asyncio.create_task(load())
         _CANDIDATE_INFLIGHT[cache_key] = task
     try:
@@ -551,6 +558,7 @@ async def _load_nte_candidates() -> tuple[tuple[RoleCandidate, ...] | None, str 
     task = _CANDIDATE_INFLIGHT.get(cache_key)
     if task is None:
         generation = state._CANDIDATE_CACHE_GENERATION
+
         async def load() -> tuple[tuple[RoleCandidate, ...] | None, str | None]:
             async with _CANDIDATE_LOAD_SEMAPHORE:
                 # 是否允许远程兜底由取图来源决定：gallery 模式下本地缺图可回退官方 CDN，
@@ -563,6 +571,7 @@ async def _load_nte_candidates() -> tuple[tuple[RoleCandidate, ...] | None, str 
                 if generation != state._CANDIDATE_CACHE_GENERATION:
                     CANDIDATE_CACHE.pop(cache_key, None)
                 return candidates, None
+
         task = asyncio.create_task(load())
         _CANDIDATE_INFLIGHT[cache_key] = task
     try:
@@ -572,19 +581,38 @@ async def _load_nte_candidates() -> tuple[tuple[RoleCandidate, ...] | None, str 
             _CANDIDATE_INFLIGHT.pop(cache_key, None)
 
 
+# 没有官方图源、候选池完全由用户上传构成的抽取模式（终末地 / 白银之城）
+_CUSTOM_ONLY_ROLE_MODES = ('endfield', 'silver')
+
+
 async def _load_candidates(mode: str = 'wife') -> tuple[tuple[RoleCandidate, ...] | None, str | None]:
     role_mode = _role_mode(mode)
+    if role_mode in _CUSTOM_ONLY_ROLE_MODES:
+        # 没有官方图源的条目：候选池完全来自用户上传，空池时给出上传引导
+        return await run_blocking(_load_custom_only_candidates, role_mode)
     if role_mode == 'normal':
         from .normal_wife import _load_normal_wife_candidates
+
         return await _load_normal_wife_candidates()
     if role_mode == 'wife' and _cfg_bool('DailyWifeNormalEnabled', False):
         from .normal_wife import _load_normal_wife_candidates
+
         return await _load_normal_wife_candidates()
     if role_mode == 'nte':
-        return await _load_nte_candidates()
+        candidates, error = await _load_nte_candidates()
+        if error or not candidates:
+            # 异环也允许纯自定义池：官方立绘缺失但用户已上传时，不能直接判定「无可用角色」
+            custom = await run_blocking(_load_custom_upload_candidates, role_mode)
+            if custom:
+                return custom, None
+            return None, error
+        custom = await run_blocking(_load_custom_upload_candidates, role_mode)
+        return _merge_role_candidates(candidates, custom), None
     if role_mode == 'pgr':
         # 战双必须走专属加载器：此前该模式落入鸣潮分支，因缺少对应 ID 对照表而必然报错，
         # 零点预热在此模式下完全空转
+        # 战双的素材只来自自己的图库目录（含主人用「创建战双老婆」建的文件夹），
+        # 不并入自定义图堆：那里是另一套 ID 目录，混进来会出现同一角色两份图
         pgr_candidates = await _load_pgr_wife_candidates()
         if not pgr_candidates:
             return None, '战双老婆图库里还没有可用图片。'

@@ -3,6 +3,26 @@
   "configs": {
     "CONFIG_DEFAULT": [
       {
+        "key": "_DividerDefaultGame",
+        "expr": "GsDivider('默认老婆', '')"
+      },
+      {
+        "key": "DailyWifeDefaultGame",
+        "expr": "GsStrConfig('默认老婆游戏', '不带游戏名的「今日老婆」「老婆列表」等命令抽哪个作品；也可在群里发送「设置默认老婆 异环」修改。所选作品未启用时自动回落到鸣潮', '鸣潮', options=['鸣潮', '异环', '战双', '终末地', '白银之城'])"
+      },
+      {
+        "key": "_DividerReview",
+        "expr": "GsDivider('上传审核', '')"
+      },
+      {
+        "key": "DailyWifeReviewEnabled",
+        "expr": "GsBoolConfig('上传需要审核', '开启后，所有「上传 XX 图片」命令都不会直接入库：图片先暂存，并发给下方设置的审核人/审核群，由对方引用审核通知回复「同意上传 / 拒绝上传」后才写入图库。关闭则恢复为上传即入库', True)"
+      },
+      {
+        "key": "DailyWifeReviewTarget",
+        "expr": "GsStrConfig('审核人或审核群', '待审图片发给谁：填「群:群号」发到该群，填「人:QQ号」私聊该人；纯数字按群号处理。留空时上传会被拒绝，直到设置完成。也可在群里发送「设置老婆审核 群 群号」', '')"
+      },
+      {
         "key": "_DividerImageSource",
         "expr": "GsDivider('图片数据源', '')"
       },
@@ -115,6 +135,30 @@
         "expr": "GsStrConfig('今日战双老婆文字模板', '可用变量：{name} 角色名，{role_id} 文件夹名称', '你今天的战双老婆是{name}。')"
       },
       {
+        "key": "_DividerEndfieldWife",
+        "expr": "GsDivider('终末地老婆', '')"
+      },
+      {
+        "key": "DailyWifeEndfieldEnabled",
+        "expr": "GsBoolConfig('启用今日终末地老婆', '开启后可使用“今日终末地老婆”；素材完全来自自定义上传（创建终末地老婆 / 上传终末地老婆图片）', True)"
+      },
+      {
+        "key": "DailyWifeEndfieldTextTemplate",
+        "expr": "GsStrConfig('今日终末地老婆文字模板', '可用变量：{name} 角色名，{role_id} 角色 ID', '你今天的终末地老婆是{name}。')"
+      },
+      {
+        "key": "_DividerSilverWife",
+        "expr": "GsDivider('白银之城老婆', '')"
+      },
+      {
+        "key": "DailyWifeSilverEnabled",
+        "expr": "GsBoolConfig('启用今日白银之城老婆', '开启后可使用“今日白银之城老婆”；素材完全来自自定义上传（创建白银之城老婆 / 上传白银之城老婆图片）', True)"
+      },
+      {
+        "key": "DailyWifeSilverTextTemplate",
+        "expr": "GsStrConfig('今日白银之城老婆文字模板', '可用变量：{name} 角色名，{role_id} 角色 ID', '你今天的白银之城老婆是{name}。')"
+      },
+      {
         "key": "_DividerBasicReply",
         "expr": "GsDivider('基础回复设置', '')"
       },
@@ -224,7 +268,39 @@
       },
       {
         "key": "DailyWifeRobSuccessRate",
-        "expr": "GsStrConfig('抢老婆/老公成功率', '0 到 1 之间的小数，例如 0.5 表示 50%；抢老公也复用这个成功率', '0.5')"
+        "expr": "GsStrConfig('抢老婆/老公成功率', '0 到 1 之间的小数，例如 0.5 表示 50%；抢老公也复用这个成功率。所有角色对所有人默认 80 好感度，好感度最多再给 ±20% 的加减（例如基础 50% 时实际在 30%~70% 之间）', '0.5')"
+      },
+      {
+        "key": "_DividerDailyWifeEconomy",
+        "expr": "GsDivider('好感度与积分', '')"
+      },
+      {
+        "key": "DailyWifeEconomyEnabled",
+        "expr": "GsBoolConfig('启用好感度与积分', '关闭后不发放每日积分与好感度，抢老婆也不扣积分、不受好感度影响', True)"
+      },
+      {
+        "key": "DailyWifeDailyPoints",
+        "expr": "GsIntConfig('每日积分数', '每天首次「今日老婆/今日老公/今日战双老婆/今日异环老婆」发放的积分', 20)"
+      },
+      {
+        "key": "DailyWifeDailyFavor",
+        "expr": "GsIntConfig('每日好感度', '每天首次抽取给该角色的好感度，仅对带角色名的条目生效', 10)"
+      },
+      {
+        "key": "DailyWifeRobDailyLimit",
+        "expr": "GsIntConfig('抢老婆每日次数', '每天最多抢几次：第 1 次免费，之后每次扣积分', 3)"
+      },
+      {
+        "key": "DailyWifeRobCost",
+        "expr": "GsIntConfig('抢老婆每次消耗积分', '第 2 次起每次抢老婆消耗的积分', 10)"
+      },
+      {
+        "key": "DailyWifeSpecifyCost",
+        "expr": "GsIntConfig('指定老婆消耗积分', '所有人均可指定角色；主人免费，其余用户按此值扣积分', 100)"
+      },
+      {
+        "key": "DailyWifeRerollCost",
+        "expr": "GsIntConfig('换老婆消耗积分', '换老婆会直接替换当前老婆并重抽，按此值扣积分', 10)"
       },
       {
         "key": "DailyWifeRobSuccessTemplate",
@@ -244,7 +320,7 @@
       },
       {
         "key": "DailyLoliRobSuccessRate",
-        "expr": "GsStrConfig('抢萝莉成功率', '0 到 1 之间的小数，例如 0.5 表示 50%', '0.5')"
+        "expr": "GsStrConfig('抢萝莉成功率', '0 到 1 之间的小数，例如 0.5 表示 50%；萝莉没有具体角色，不受好感度影响', '0.5')"
       },
       {
         "key": "DailyLoliRobSuccessTemplate",
@@ -256,7 +332,7 @@
       },
       {
         "key": "DailyShotaRobSuccessRate",
-        "expr": "GsStrConfig('抢正太成功率', '0 到 1 之间的小数，例如 0.5 表示 50%', '0.5')"
+        "expr": "GsStrConfig('抢正太成功率', '0 到 1 之间的小数，例如 0.5 表示 50%；正太没有具体角色，不受好感度影响', '0.5')"
       },
       {
         "key": "DailyShotaRobSuccessTemplate",
@@ -324,41 +400,6 @@
   },
   "triggers": [
     {
-      "file": "TodayWaifu/custom_role.py",
-      "function": "custom_wife_create",
-      "decorator": "custom_role_sv.on_prefix(('创建老婆', '老婆创建'), block=True)"
-    },
-    {
-      "file": "TodayWaifu/custom_role.py",
-      "function": "custom_wife_upload",
-      "decorator": "image_upload_sv.on_prefix(('上传老婆图片', '老婆上传图片'), block=True)"
-    },
-    {
-      "file": "TodayWaifu/custom_role.py",
-      "function": "custom_wife_image_list",
-      "decorator": "custom_role_sv.on_prefix(('查看老婆图片', '老婆图片列表', '老婆图片'), block=True)"
-    },
-    {
-      "file": "TodayWaifu/custom_role.py",
-      "function": "custom_wife_delete_image",
-      "decorator": "custom_role_sv.on_prefix(('删除老婆图片', '老婆删除图片', '老婆删图片'), block=True)"
-    },
-    {
-      "file": "TodayWaifu/custom_role.py",
-      "function": "custom_wife_confirm_delete",
-      "decorator": "custom_role_sv.on_fullmatch(('确认删除老婆', '老婆删除确认'), block=True)"
-    },
-    {
-      "file": "TodayWaifu/custom_role.py",
-      "function": "custom_wife_cancel_delete",
-      "decorator": "custom_role_sv.on_fullmatch(('取消删除老婆', '老婆删除取消'), block=True)"
-    },
-    {
-      "file": "TodayWaifu/custom_role.py",
-      "function": "custom_wife_delete_role",
-      "decorator": "custom_role_sv.on_regex('^(?:删除老婆|老婆删除)(?!图片|确认|取消)(?P<role>.+)$', block=True)"
-    },
-    {
       "file": "TodayWaifu/daily.py",
       "function": "daily_wife_prefix",
       "decorator": "specify_wife_sv.on_prefix(('今日老婆', '娶婆娘', 'jrlp', 'qlp'), block=True, to_ai='为当前用户指定今天的老婆角色。\\n    仅当用户明确指定老婆角色名时调用；随机抽取请调 daily_wife_full，查列表请调 daily_wife_list。\\n    Args:\\n        text: 指定的老婆角色名，例如“今汐”“长离”；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定老婆'])"
@@ -380,6 +421,26 @@
     },
     {
       "file": "TodayWaifu/daily.py",
+      "function": "daily_endfield_wife_prefix",
+      "decorator": "specify_wife_sv.on_prefix('今日终末地老婆', block=True, to_ai='为当前用户指定今天的终末地老婆角色。\\n    该功能需要先在控制台开启，且角色必须已由管理员上传过图片。\\n    仅当用户明确指定了终末地角色名时调用；随机抽取请调用 daily_endfield_wife_full。\\n    Args:\\n        text: 终末地角色名；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日终末地老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定终末地老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "daily_endfield_wife_full",
+      "decorator": "daily_endfield_wife_sv.on_fullmatch('今日终末地老婆', block=True, to_ai='随机抽取当前用户今天的终末地老婆。\\n    该功能需要先在控制台开启；素材来自管理员上传的自定义角色。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['终末地角色每日随机抽取（素材来自自定义上传）'], aliases=['今日老婆·抽终末地老婆', '今日老婆·今日终末地老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "daily_silver_wife_prefix",
+      "decorator": "specify_wife_sv.on_prefix('今日白银之城老婆', block=True, to_ai='为当前用户指定今天的白银之城老婆角色。\\n    该功能需要先在控制台开启，且角色必须已由管理员上传过图片。\\n    仅当用户明确指定了白银之城角色名时调用；随机抽取请调用 daily_silver_wife_full。\\n    Args:\\n        text: 白银之城角色名；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日白银之城老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定白银之城老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "daily_silver_wife_full",
+      "decorator": "daily_silver_wife_sv.on_fullmatch('今日白银之城老婆', block=True, to_ai='随机抽取当前用户今天的白银之城老婆。\\n    该功能需要先在控制台开启；素材来自管理员上传的自定义角色。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['白银之城角色每日随机抽取（素材来自自定义上传）'], aliases=['今日老婆·抽白银之城老婆', '今日老婆·今日白银之城老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
       "function": "daily_normal_wife_prefix",
       "decorator": "specify_wife_sv.on_prefix(('今日普通老婆', '普通老婆', 'ptlp', 'jrptlp'), block=True, to_ai='为当前用户指定今天的普通老婆（二次元作品角色）。\\n    仅当用户明确指定角色名或作品名时调用；随机抽取请调 daily_normal_wife_full，查列表请调 daily_normal_wife_list。\\n    Args:\\n        text: 指定的普通老婆角色名或作品名；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名或作品名指定当前用户的今日普通老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定普通老婆', '今日老婆·指定动漫老婆'])"
     },
@@ -397,6 +458,16 @@
       "file": "TodayWaifu/daily.py",
       "function": "daily_wife_list",
       "decorator": "wife_list_sv.on_fullmatch(('老婆列表', '查看老婆列表'), block=True, to_ai='查看可抽取的老婆角色列表。\\n    当用户询问“老婆列表”“有哪些老婆可以抽”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['鸣潮可抽取角色名单与今日已抽取记录'], aliases=['今日老婆·老婆列表', '今日老婆·可抽角色'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "default_wife_game_view",
+      "decorator": "default_game_view_sv.on_fullmatch(('默认老婆', '查看默认老婆', '默认老婆游戏'), block=True, to_ai='查看「今日老婆」当前默认抽取哪个游戏，以及可切换的作品列表。\\n    当用户询问“默认老婆是哪个游戏”“怎么改默认老婆”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询默认老婆对应的游戏（配置项 DailyWifeDefaultGame）'], aliases=['今日老婆·默认老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "default_wife_game_set",
+      "decorator": "default_game_sv.on_prefix(('设置默认老婆', '默认老婆设置', '切换默认老婆'), block=True, to_ai='把「今日老婆」默认抽取的游戏改成指定作品，立即生效。\\n    仅当用户明确要切换默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城。\\n    ', covers=['修改默认老婆对应的游戏（写入 DailyWifeDefaultGame，立即生效）'], aliases=['今日老婆·设置默认老婆'])"
     },
     {
       "file": "TodayWaifu/daily.py",
@@ -472,6 +543,21 @@
       "file": "TodayWaifu/divorce.py",
       "function": "divorce_pgr",
       "decorator": "divorce_sv.on_fullmatch(PGR_DIVORCE_COMMANDS, block=True, to_ai='结束当前用户今天的战双老婆婚姻关系。\\n    当用户说“战双老婆离婚”“离婚战双老婆”时调用。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['结束今日战双老婆婚姻关系'], aliases=['今日老婆·战双老婆离婚'])"
+    },
+    {
+      "file": "TodayWaifu/divorce.py",
+      "function": "divorce_endfield",
+      "decorator": "divorce_sv.on_fullmatch(ENDFIELD_DIVORCE_COMMANDS, block=True, to_ai='结束当前用户今天的终末地老婆婚姻关系。\\n    当用户说“终末地老婆离婚”“离婚终末地老婆”时调用。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['结束今日终末地老婆婚姻关系'], aliases=['今日老婆·终末地老婆离婚'])"
+    },
+    {
+      "file": "TodayWaifu/divorce.py",
+      "function": "divorce_silver",
+      "decorator": "divorce_sv.on_fullmatch(SILVER_DIVORCE_COMMANDS, block=True, to_ai='结束当前用户今天的白银之城老婆婚姻关系。\\n    当用户说“白银之城老婆离婚”“离婚白银之城老婆”时调用。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['结束今日白银之城老婆婚姻关系'], aliases=['今日老婆·白银之城老婆离婚'])"
+    },
+    {
+      "file": "TodayWaifu/divorce.py",
+      "function": "reroll_wife",
+      "decorator": "divorce_sv.on_fullmatch(REROLL_COMMANDS, block=True, to_ai='消耗积分删除当前老婆并重新抽取（消耗量见配置「换老婆消耗积分」）。\\n    当用户说“换老婆”“重新抽老婆”时调用。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['消耗积分重新抽取今日老婆'], aliases=['今日老婆·换老婆', '今日老婆·重新抽老婆'])"
     },
     {
       "file": "TodayWaifu/gift.py",
@@ -590,8 +676,48 @@
     },
     {
       "file": "TodayWaifu/pgr.py",
+      "function": "create_pgr_wife_role",
+      "decorator": "custom_role_sv.on_prefix(('创建战双老婆', '战双老婆创建'), block=True, to_ai='为战双老婆图库新建一个角色文件夹（后续上传图片必须落在已存在的文件夹里）。\\n    仅当用户明确要创建某个战双角色文件夹时调用。\\n    Args:\\n        text: 战双角色名，例如“露西亚”。\\n    ', covers=['在战双老婆图库中新建角色文件夹，供「上传战双老婆图片」使用'], aliases=['今日老婆·创建战双老婆'])"
+    },
+    {
+      "file": "TodayWaifu/pgr.py",
       "function": "upload_pgr_wife",
       "decorator": "image_upload_sv.on_command(('上传战双老婆图片', '战双老婆上传图片'), block=True)"
+    },
+    {
+      "file": "TodayWaifu/review.py",
+      "function": "review_approve",
+      "decorator": "review_sv.on_fullmatch(('同意上传', '通过上传', '上传通过'), block=True)"
+    },
+    {
+      "file": "TodayWaifu/review.py",
+      "function": "review_reject",
+      "decorator": "review_sv.on_fullmatch(('拒绝上传', '驳回上传', '上传拒绝'), block=True)"
+    },
+    {
+      "file": "TodayWaifu/review.py",
+      "function": "review_list",
+      "decorator": "review_sv.on_fullmatch(('查看待审核上传', '待审核上传', '上传审核列表'), block=True)"
+    },
+    {
+      "file": "TodayWaifu/review.py",
+      "function": "review_set",
+      "decorator": "review_admin_sv.on_prefix(('设置老婆审核', '设置上传审核', '老婆审核设置'), block=True)"
+    },
+    {
+      "file": "TodayWaifu/review.py",
+      "function": "review_disable",
+      "decorator": "review_admin_sv.on_fullmatch(('关闭老婆审核', '关闭上传审核'), block=True)"
+    },
+    {
+      "file": "TodayWaifu/review.py",
+      "function": "review_enable",
+      "decorator": "review_admin_sv.on_fullmatch(('开启老婆审核', '开启上传审核'), block=True)"
+    },
+    {
+      "file": "TodayWaifu/review.py",
+      "function": "review_view",
+      "decorator": "review_view_sv.on_fullmatch(('查看老婆审核', '老婆审核', '上传审核设置'), block=True)"
     },
     {
       "file": "TodayWaifu/rob.py",
@@ -632,6 +758,51 @@
       "file": "TodayWaifu/rob.py",
       "function": "rob_shota_at",
       "decorator": "rob_sv.on_fullmatch(('抢正太', '抢今日正太'), block=True, to_ai='显示抢正太的用法。\\n    当用户只说“抢正太”但没有指定目标用户时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['抢夺他人今日正太，按概率判定成败'], aliases=['今日老婆·抢正太'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "rob_retry_wife_prefix",
+      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['wife'], block=True, to_ai='消耗积分绕过当日次数限制再抢一次老婆。\\n    当用户说“再抢老婆”“重新抢老婆”时调用。\\n\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老婆'], aliases=['今日老婆·再抢老婆'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "rob_retry_husband_prefix",
+      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['husband'], block=True, to_ai='消耗积分绕过当日次数限制再抢一次老公。\\n    当用户说“再抢老公”“重新抢老公”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老公'], aliases=['今日老婆·再抢老公'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "rob_retry_loli_prefix",
+      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['loli'], block=True, to_ai='消耗积分绕过当日次数限制再抢一次萝莉。\\n    当用户说“再抢萝莉”“重新抢萝莉”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日萝莉'], aliases=['今日老婆·再抢萝莉'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "rob_retry_shota_prefix",
+      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['shota'], block=True, to_ai='消耗积分绕过当日次数限制再抢一次正太。\\n    当用户说“再抢正太”“重新抢正太”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日正太'], aliases=['今日老婆·再抢正太'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "rob_retry_wife_bare",
+      "decorator": "rob_sv.on_fullmatch(ROB_RETRY_COMMANDS['wife'], block=True, to_ai='消耗积分再抢一次老婆，需在命令后 @ 目标。\\n    当用户只发“再抢老婆”但没说目标时调用，会提示补全目标。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['消耗积分重试抢夺今日老婆'], aliases=['今日老婆·再抢老婆'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "rob_retry_husband_bare",
+      "decorator": "rob_sv.on_fullmatch(ROB_RETRY_COMMANDS['husband'], block=True, to_ai='消耗积分再抢一次老公，需在命令后 @ 目标。\\n    当用户只发“再抢老公”但没说目标时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['消耗积分重试抢夺今日老公'], aliases=['今日老婆·再抢老公'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "rob_retry_loli_bare",
+      "decorator": "rob_sv.on_fullmatch(ROB_RETRY_COMMANDS['loli'], block=True, to_ai='消耗积分再抢一次萝莉，需在命令后 @ 目标。\\n    当用户只发“再抢萝莉”但没说目标时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['消耗积分重试抢夺今日萝莉'], aliases=['今日老婆·再抢萝莉'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "rob_retry_shota_bare",
+      "decorator": "rob_sv.on_fullmatch(ROB_RETRY_COMMANDS['shota'], block=True, to_ai='消耗积分再抢一次正太，需在命令后 @ 目标。\\n    当用户只发“再抢正太”但没说目标时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['消耗积分重试抢夺今日正太'], aliases=['今日老婆·再抢正太'])"
+    },
+    {
+      "file": "TodayWaifu/rob.py",
+      "function": "lock_wife",
+      "decorator": "rob_sv.on_fullmatch(LOCK_WIFE_COMMANDS, block=True, to_ai='消耗积分锁定今日老婆，使其无法被他人抢夺。\\n    当用户说“锁定老婆”“保护老婆”时调用。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['消耗积分锁定今日老婆防止被抢'], aliases=['今日老婆·锁定老婆', '今日老婆·保护老婆'])"
     },
     {
       "file": "TodayWaifu/shota.py",

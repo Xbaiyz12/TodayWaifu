@@ -21,7 +21,7 @@ from .state import _CONTEXT_REGISTRY, _DAILY_CONTEXT_CACHE
 from .domain import WifeRecord
 from .models import DailyWifeRecord
 from .senders import _is_valid_image_ref
-from .payloads import WifeData, DailyContext, RoleRecordValue
+from .payloads import WifeData, CardState, DailyContext, RoleRecordValue
 from .constants import LOG_PREFIX, DAILY_WIFE_KINDS, ALL_DAILY_RECORD_KINDS, _daily_bucket_name
 from .display_name import name_from_event
 from .invalidation import _invalidate_status_cache
@@ -50,7 +50,6 @@ _LAST_CONTEXT_DAY: str | None = None
 #   - 落库时机不变（调用方仍等到真正提交完成才返回），持久性不受影响
 #   - 异常自然向所有等待者传播，无须额外实现 future 广播
 #   - 闸门压力按合并倍数摊薄（25 个群同时抽签只产生 1 次提交而非 25 次）
-_PendingRow = tuple[str, str, str, str, str, 'RoleRecordValue | bool | None']
 
 
 class _WriteBatch:
@@ -324,6 +323,7 @@ def _get_today_context(data: WifeData, ev: Event) -> DailyContext:
     context.setdefault('marry_members', {})
     context.setdefault('rob_attempts', {})
     context.setdefault('safe_wives', {})
+    context.setdefault('cards', {})
     return context
 
 
@@ -448,8 +448,21 @@ def _wife_origin(raw: object) -> str:
 
 
 def _is_secondhand_wife(raw: object) -> bool:
-    """判定是否为二手老婆：抢来的、别人送的或补偿发放的（到手即终结，不能再流转）。"""
+    """判定是否为二手老婆：抢来的、别人送的或补偿发放的。
+
+    二手只影响「送人」时要多付积分（见 gift.py），**不再是抢夺禁令**：
+    抢来的老婆可以被再次抢走，见 `_is_untouchable_wife`。
+    """
     return _wife_origin(raw) in ('robbed', 'gifted', 'safe')
+
+
+def _is_untouchable_wife(raw: object) -> bool:
+    """判定记录是否禁止被抢夺：只有别人送的与补偿发放的锁死。
+
+    抢来的记录（`stolen_from`）刻意不在此列——否则群里第一个抢到的人可以长期占坑，
+    一条记录再也不流动。让二手老婆继续可抢，抢夺链就能一直延伸下去。
+    """
+    return _wife_origin(raw) in ('gifted', 'safe')
 
 
 def _has_active_wife(raw: object) -> bool:
@@ -526,3 +539,31 @@ def pending_write_count() -> int:
     if batch is None:
         return 0
     return len(batch.rows) + len(batch.deletes)
+
+
+# ── 卡片状态（cards 桶，跨日自动失效） ──────────────────────────────────────
+
+
+def _get_card_state(context: DailyContext, user_key: str) -> CardState:
+    """返回用户当前持有的卡片状态字典。"""
+    bucket: dict[str, CardState] = context.setdefault('cards', {})
+    state = bucket.get(user_key)
+    if not isinstance(state, dict):
+        state = {}
+        bucket[user_key] = state
+    return state
+
+
+def _has_card(context: DailyContext, user_key: str, card_key: str) -> bool:
+    """检查指定卡片是否处于激活态（布尔值 True）。"""
+    state = _get_card_state(context, user_key)
+    return bool(state.get(card_key))
+
+
+async def _set_card(ev: Event, user_key: str, card_key: str, value: bool) -> None:
+    """在每日上下文锁内写入卡片状态，保证与其它每日修改原子落库。"""
+    async with _daily_context_lock(ev):
+        context = await _load_daily_context(ev)
+        state = _get_card_state(context, user_key)
+        state[card_key] = value
+        await _save_daily_context(ev, context)

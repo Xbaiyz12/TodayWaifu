@@ -6,6 +6,7 @@
 保留再导出层是为了让模块拆分为纯内部重构：外部调用方与测试仍可沿用原有的
 `TodayWaifu.shared.X` 路径，避免拆分本身成为破坏性变更。
 """
+
 from __future__ import annotations
 
 import sys
@@ -66,6 +67,7 @@ from .roles import (
     _scan_local_candidates,
     _collect_role_candidates,
     _load_pgr_local_candidates,
+    _wife_role_source_images,
 )
 from .state import (
     _MEMBER_CACHE,
@@ -181,8 +183,11 @@ from .file_cache import (
     enforce_cache_size_budget,
 )
 from .daily_store import (
+    _has_card,
+    _set_card,
     _wife_state,
     _wife_origin,
+    _get_card_state,
     _load_wife_data,
     _record_to_dict,
     _save_wife_data,
@@ -192,6 +197,7 @@ from .daily_store import (
     _save_daily_record,
     _daily_context_lock,
     _is_secondhand_wife,
+    _is_untouchable_wife,
     _load_daily_context,
     _save_daily_context,
     _save_daily_records,
@@ -219,7 +225,14 @@ from .display_name import (
 )
 from .invalidation import _invalidate_candidate_cache
 from .source_cache import AsyncSourceCache
-from .kind_metadata import DAILY_KIND_METADATA, DailyKindMetadata
+from .kind_metadata import (
+    DAILY_KIND_METADATA,
+    DEFAULT_WIFE_GAME,
+    DailyKindMetadata,
+    default_wife_mode,
+    DEFAULT_WIFE_GAME_MODES,
+    default_wife_game_label,
+)
 from .role_map_store import loads_role_map, write_role_map, migrate_legacy_text_map
 from .circuit_breaker import CircuitBreaker
 from .daily_repository import ContextKey, ContextRegistry
@@ -227,10 +240,28 @@ from ..daily_wife_config import DailyWifeConfig
 
 help_sv = SV('今日老婆-帮助', priority=0)
 custom_role_sv = SV('今日老婆-自定义老婆', pm=1, priority=2)
+# 群主即可改：默认抽哪个作品是「这个群」的偏好，不是全局策略，没必要收到超管层。
+# 与其余管理类服务（pm=1）不同，这里刻意降到 2，让群主能自己调。
+default_game_sv = SV('今日老婆-默认游戏', pm=2, priority=2)
+# 查询单独一个 SV，且不设 pm（= 所有人可查）。core 对权限不足是静默跳过、不给任何提示，
+# 若把查询也留在 pm=2 的服务里，普通群员发「默认老婆」会像机器人没反应一样。
+default_game_view_sv = SV('今日老婆-默认老婆查询', priority=2)
 assign_wife_sv = SV('今日老婆-分配老婆', pm=1, priority=2)
 assign_husband_sv = SV('今日老婆-分配老公', pm=1, priority=2)
 loli_manage_sv = SV('今日老婆-萝莉图库管理', pm=1, priority=2)
-image_upload_sv = SV('今日老婆-图片上传', pm=1, priority=2)
+# 上传对所有人开放（不设 pm）：把关交给审核队列，上传者是谁不再决定能否入库。
+# 审核本身不设 pm，改在处理器里判定身份——私聊场景的 user_pm 由适配器上报、
+# 并不等于「群主」，靠 SV 的 pm 判定会把合法的审核人挡掉。
+review_sv = SV('今日老婆-上传审核', priority=2)
+image_upload_sv = SV('今日老婆-图片上传', priority=2)
+# 设置审核人/审核群是全局策略，收到超管层
+review_admin_sv = SV('今日老婆-审核设置', pm=1, priority=2)
+# 查询同样拆出来单独放行：权限不足在 core 里是静默跳过，查询若跟着设置走，
+# 普通群员发「查看老婆审核」会像是机器人没反应
+review_view_sv = SV('今日老婆-审核查询', priority=2)
+# 默认 pm=1（仅主人/超管可进），实际以 data/plugins_configs 的配置为准：SV 的 pm 会被部署
+# 配置覆盖，本机那份写的是 6，即「所有人可用、按 DailyWifeSpecifyCost 扣积分（masters 免费）」。
+# 两处不一致是已知状态，改动前请先看配置，否则会以为改了代码却没生效。
 specify_wife_sv = SV('今日老婆-指定老婆', pm=1, priority=2)
 wife_list_sv = SV('今日老婆-老婆列表', priority=3)
 husband_list_sv = SV('今日老婆-老公列表', priority=3)
@@ -243,84 +274,238 @@ shota_sv = SV('今日老婆-今日正太', priority=3)
 daily_wife_sv = SV('今日老婆-每日抽取', priority=10)
 daily_husband_sv = SV('今日老婆-今日老公', priority=10)
 daily_nte_wife_sv = SV('今日老婆-异环老婆', priority=10)
+daily_endfield_wife_sv = SV('今日老婆-终末地老婆', priority=10)
+daily_silver_wife_sv = SV('今日老婆-白银之城老婆', priority=10)
 pgr_wife_sv = SV('今日老婆-战双老婆', priority=10)
 daily_normal_wife_sv = SV('今日老婆-普通老婆', priority=10)
 
 
 __all__ = [
-    'BASE_DIR', 'Bot', 'CACHE_TTL_SECONDS', 'CANDIDATE_CACHE',
-    'ContextKey', 'ContextRegistry',
+    'BASE_DIR',
+    'Bot',
+    'CACHE_TTL_SECONDS',
+    'CANDIDATE_CACHE',
+    'ContextKey',
+    'ContextRegistry',
     'AsyncSourceCache',
-    'CUSTOM_ROLE_DELETE_CONFIRM_SECONDS', 'CUSTOM_ROLE_DELETE_PENDING',
-    'CUSTOM_ROLE_ID_START', 'CoreUser', 'DAILY_KIND_METADATA',
-    'DEFAULT_GALLERY_API_URL', 'DEFAULT_GALLERY_BASE_URL',
-    'DailyKindMetadata', 'DailyWifeConfig', 'DailyContext',
-    'EXCLUDED_ROLE_KEYWORDS', 'EXCLUDED_ROLE_NAMES', 'Event', 'HELP_ICON_PATH',
-    'HTTPError', 'IMAGE_EXTENSIONS', 'LIST_FORWARD_THRESHOLD', 'LOG_PREFIX',
-    'LOLI_DOWNLOAD_LOG_PREFIX', 'LOLI_IMAGE_DIR_NAME', 'LOLI_MOBILE_UA',
-    'LOLICONAPP_API_URL', 'LOLICONAPP_TAGS',
-    'MemberCandidate', 'Message', 'MessageSegment', 'Path',
-    'ROLE_MAP_RE', 'Request', 'RoleCandidate', 'RoleRecordValue', 'SV',
-    'PendingCustomRoleDelete', 'PendingGift', 'GalleryPayload',
-    'NTE_DETAIL_CDN_BASE', 'ROLE_MAP_JSON_PATH', 'UPLOAD_IMAGE_MAX_BYTES', 'URLError', 'WifeRecord',
-    'CircuitBreaker', 'HTTP_RETRIES', 'GALLERY_HTTP_TIMEOUT_SECONDS', 'IMAGE_HTTP_TIMEOUT_SECONDS',
-    'IMAGE_ACQUIRE_TIMEOUT_SECONDS', 'CIRCUIT_FAILURE_THRESHOLD', 'CIRCUIT_COOLDOWN_SECONDS',
-    'STATUS_MIN_RECOMPUTE_SECONDS', 'DAILY_RECORD_RETENTION_DAYS', 'GALLERY_CACHE_MAX_MB',
-    'loads_role_map', 'write_role_map', 'migrate_legacy_text_map',
-    'MAX_GALLERY_RESPONSE_BYTES', 'MAX_IMAGE_RESPONSE_BYTES',
-    '_MALE_ROLE_NAMES_NORM', '_cfg', '_cfg_bool', '_cfg_probability',
-    '_collect_role_candidates', '_configured_path', '_context_key',
-    '_custom_upload_data_root', '_custom_upload_role_map_path',
-    '_custom_upload_role_pile_root', '_daily_rng', '_download_image',
-    '_download_image_sync', '_auth_error_reason', '_event_rng', '_fetch_gallery_payload_from_url_sync',
-    '_fetch_gallery_payload_sync', '_filter_by_mode',
+    'CUSTOM_ROLE_DELETE_CONFIRM_SECONDS',
+    'CUSTOM_ROLE_DELETE_PENDING',
+    'CUSTOM_ROLE_ID_START',
+    'CoreUser',
+    'DAILY_KIND_METADATA',
+    'DEFAULT_GALLERY_API_URL',
+    'DEFAULT_GALLERY_BASE_URL',
+    'DailyKindMetadata',
+    'DEFAULT_WIFE_GAME',
+    'DEFAULT_WIFE_GAME_MODES',
+    'default_wife_mode',
+    'default_wife_game_label',
+    'DailyWifeConfig',
+    'DailyContext',
+    'EXCLUDED_ROLE_KEYWORDS',
+    'EXCLUDED_ROLE_NAMES',
+    'Event',
+    'HELP_ICON_PATH',
+    'HTTPError',
+    'IMAGE_EXTENSIONS',
+    'LIST_FORWARD_THRESHOLD',
+    'LOG_PREFIX',
+    'LOLI_DOWNLOAD_LOG_PREFIX',
+    'LOLI_IMAGE_DIR_NAME',
+    'LOLI_MOBILE_UA',
+    'LOLICONAPP_API_URL',
+    'LOLICONAPP_TAGS',
+    'MemberCandidate',
+    'Message',
+    'MessageSegment',
+    'Path',
+    'ROLE_MAP_RE',
+    'Request',
+    'RoleCandidate',
+    'RoleRecordValue',
+    'SV',
+    'PendingCustomRoleDelete',
+    'PendingGift',
+    'GalleryPayload',
+    'NTE_DETAIL_CDN_BASE',
+    'ROLE_MAP_JSON_PATH',
+    'UPLOAD_IMAGE_MAX_BYTES',
+    'URLError',
+    'WifeRecord',
+    'CircuitBreaker',
+    'HTTP_RETRIES',
+    'GALLERY_HTTP_TIMEOUT_SECONDS',
+    'IMAGE_HTTP_TIMEOUT_SECONDS',
+    'IMAGE_ACQUIRE_TIMEOUT_SECONDS',
+    'CIRCUIT_FAILURE_THRESHOLD',
+    'CIRCUIT_COOLDOWN_SECONDS',
+    'STATUS_MIN_RECOMPUTE_SECONDS',
+    'DAILY_RECORD_RETENTION_DAYS',
+    'GALLERY_CACHE_MAX_MB',
+    'loads_role_map',
+    'write_role_map',
+    'migrate_legacy_text_map',
+    'MAX_GALLERY_RESPONSE_BYTES',
+    'MAX_IMAGE_RESPONSE_BYTES',
+    '_MALE_ROLE_NAMES_NORM',
+    '_cfg',
+    '_cfg_bool',
+    '_cfg_probability',
+    '_collect_role_candidates',
+    '_configured_path',
+    '_context_key',
+    '_custom_upload_data_root',
+    '_custom_upload_role_map_path',
+    '_custom_upload_role_pile_root',
+    '_daily_rng',
+    '_download_image',
+    '_download_image_sync',
+    '_auth_error_reason',
+    '_event_rng',
+    '_fetch_gallery_payload_from_url_sync',
+    '_fetch_gallery_payload_sync',
+    '_filter_by_mode',
     '_gallery_api_url',
-    '_daily_bucket_name', '_daily_item_title', '_daily_kind_metadata', '_get_event_target_user_id',
-    '_get_existing_daily_record', '_get_existing_daily_wife_record',
+    '_daily_bucket_name',
+    '_daily_item_title',
+    '_daily_kind_metadata',
+    '_get_event_target_user_id',
+    '_get_existing_daily_record',
+    '_get_existing_daily_wife_record',
     '_get_other_daily_wife_name',
     '_get_today_context',
-    '_has_active_wife', '_http_get', '_http_get_with_retry', '_husband_available', '_husband_enabled',
-    '_image_source', '_invalidate_candidate_cache', '_loli_enabled', '_shota_enabled',
-    '_apply_no_r18', '_no_r18_enabled',
-    '_is_excluded_role', '_is_male_role',
+    '_has_active_wife',
+    '_http_get',
+    '_http_get_with_retry',
+    '_husband_available',
+    '_husband_enabled',
+    '_image_source',
+    '_invalidate_candidate_cache',
+    '_loli_enabled',
+    '_shota_enabled',
+    '_apply_no_r18',
+    '_no_r18_enabled',
+    '_is_excluded_role',
+    '_is_male_role',
     'get_role_quote',
-    '_is_master', '_is_secondhand_wife',
-    '_is_valid_image_ref', '_load_candidates',
-    '_load_group_member_candidates', '_load_local_candidates', '_scan_local_candidates', '_load_role_map',
-    '_load_pgr_local_candidates', '_load_pgr_wife_candidates', '_pgr_wife_root',
-    '_load_wife_data', '_loli_image_root', '_marry_member_enabled',
+    '_is_master',
+    '_is_secondhand_wife',
+    '_is_untouchable_wife',
+    '_is_valid_image_ref',
+    '_load_candidates',
+    '_load_group_member_candidates',
+    '_load_local_candidates',
+    '_scan_local_candidates',
+    '_load_role_map',
+    '_load_pgr_local_candidates',
+    '_load_pgr_wife_candidates',
+    '_pgr_wife_root',
+    '_load_wife_data',
+    '_loli_image_root',
+    '_marry_member_enabled',
     '_daily_context_lock',
-    '_load_daily_context', '_save_daily_context',
+    '_load_daily_context',
+    '_get_card_state',
+    '_has_card',
+    '_set_card',
+    '_save_daily_context',
     '_save_daily_records',
-    '_save_daily_record', '_delete_daily_record', 'flush_pending_writes',
-    '_mark_all_daily_records_divorced', '_download_member_avatar',
-    '_member_feature_enabled', '_member_probability',
-    '_normalize_role_name', '_parse_role_candidates', '_pick_group_member',
+    '_save_daily_record',
+    '_delete_daily_record',
+    'flush_pending_writes',
+    '_mark_all_daily_records_divorced',
+    '_download_member_avatar',
+    '_member_feature_enabled',
+    '_member_probability',
+    '_normalize_role_name',
+    '_parse_role_candidates',
+    '_pick_group_member',
     '_pick_role_record',
-    '_qq_avatar_url', '_record_from_dict', '_record_to_dict',
-    '_request_headers', '_resolve_default_role_pile_root',
-    '_resolve_member_avatar', '_resolve_member_candidate_avatar',
-    '_resolve_nte_custom_panel_root', '_resolve_nte_default_panel_root',
-    '_resolve_role_map_path', '_resolve_role_pile_root', '_role_images',
-    '_roll_group_member_wife', '_save_wife_data', '_send_local_image', '_send_loli_text', '_send_shota_text',
-    '_send_member_petpet', '_send_member_daily_image', '_send_marry_member_result_image',
-    '_qq_bot_mode_enabled', '_is_official_qq_event', '_blockquote_markdown',
-    '_safe_send', '_send_daily_result_image', '_send_loli_result_image', '_send_shota_result_image',
-    '_send_role_image', '_image_message', '_image_message_from_path',
-    'image_delivery_backlog', 'start_image_delivery_workers', 'stop_image_delivery_workers',
-    'is_stale', 'usable_name', 'name_from_event', 'name_from_mapping', 'placeholder_name',
-    'load_group_names', 'resolve_display_name',
-    '_today_key', '_user_key',
-    '_valid_member_text', '_wife_origin',
-    '_wife_state', '_writable_role_map_path', '_writable_role_pile_root',
+    '_qq_avatar_url',
+    '_record_from_dict',
+    '_record_to_dict',
+    '_request_headers',
+    '_resolve_default_role_pile_root',
+    '_resolve_member_avatar',
+    '_resolve_member_candidate_avatar',
+    '_resolve_nte_custom_panel_root',
+    '_resolve_nte_default_panel_root',
+    '_resolve_role_map_path',
+    '_resolve_role_pile_root',
+    '_role_images',
+    '_roll_group_member_wife',
+    '_save_wife_data',
+    '_send_local_image',
+    '_send_loli_text',
+    '_send_shota_text',
+    '_send_member_petpet',
+    '_send_member_daily_image',
+    '_send_marry_member_result_image',
+    '_qq_bot_mode_enabled',
+    '_is_official_qq_event',
+    '_blockquote_markdown',
+    '_safe_send',
+    '_send_daily_result_image',
+    '_send_loli_result_image',
+    '_send_shota_result_image',
+    '_send_role_image',
+    '_image_message',
+    '_image_message_from_path',
+    'image_delivery_backlog',
+    'start_image_delivery_workers',
+    'stop_image_delivery_workers',
+    'is_stale',
+    'usable_name',
+    'name_from_event',
+    'name_from_mapping',
+    'placeholder_name',
+    'load_group_names',
+    'resolve_display_name',
+    '_today_key',
+    '_user_key',
+    '_valid_member_text',
+    '_wife_origin',
+    '_wife_state',
+    '_wife_role_source_images',
+    '_writable_role_map_path',
+    '_writable_role_pile_root',
     'DailyWifeRecord',
-    'read_file_bytes_cached', 'is_url_cached', 'prefer_cached_urls',
-    'assign_husband_sv', 'assign_wife_sv', 'custom_role_sv', 'daily_husband_sv', 'daily_normal_wife_sv',
-    'daily_nte_wife_sv', 'daily_wife_sv',
-    'divorce_sv', 'gift_sv', 'help_sv', 'husband_list_sv', 'image_upload_sv', 'loli_manage_sv', 'loli_sv', 'shota_sv',
-    'marry_member_sv', 'pgr_wife_sv', 'rob_sv', 'specify_wife_sv', 'wife_list_sv',
-    'logger', 'register_help',
-]
+    'read_file_bytes_cached',
+    'is_url_cached',
+    'prefer_cached_urls',
+    'asyncio',
+    'core_config',
+    'date',
+    'assign_husband_sv',
+    'assign_wife_sv',
+    'custom_role_sv',
+    'default_game_sv',
+    'default_game_view_sv',
+    'daily_husband_sv',
+    'daily_normal_wife_sv',
+    'daily_nte_wife_sv',
+    'daily_endfield_wife_sv',
+    'daily_silver_wife_sv',
+    'daily_wife_sv',
+    'divorce_sv',
+    'gift_sv',
+    'help_sv',
+    'husband_list_sv',
+    'image_upload_sv',
+    'loli_manage_sv',
+    'loli_sv',
+    'shota_sv',
+    'marry_member_sv',
+    'pgr_wife_sv',
+    'review_admin_sv',
+    'review_sv',
+    'review_view_sv',
+    'rob_sv',
+    'specify_wife_sv',
+    'wife_list_sv',
+    'logger',
+    'register_help',
+    'time',]
 
 
 _CACHE_MAINTENANCE_TASK: asyncio.Task[None] | None = None
@@ -334,6 +519,14 @@ def _is_master(ev: Event) -> bool:
     if not isinstance(masters, list):
         return False
     return str(ev.user_id) in {str(master) for master in masters}
+
+
+def _is_specify_free(ev: Event) -> bool:
+    """指定角色时的免费判定。
+
+    自建白名单已随上游移除，现在只认主人免费；其余用户按配置扣积分。
+    """
+    return _is_master(ev)
 
 
 def _prune_daily_context_state() -> None:

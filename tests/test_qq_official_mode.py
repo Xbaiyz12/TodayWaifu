@@ -179,7 +179,7 @@ def _load_namespace(config: dict[str, Any] | None = None) -> dict[str, Any]:
         'json': __import__('json'),
         're': __import__('re'),
         'urlparse': __import__('urllib.parse', fromlist=['urlparse']).urlparse,
-        'urlopen': _stub_urlopen,
+        '_open_direct': _stub_urlopen,
         'Request': _StubRequest,
         'HTTPError': __import__('urllib.error', fromlist=['HTTPError']).HTTPError,
         'URLError': __import__('urllib.error', fromlist=['URLError']).URLError,
@@ -383,7 +383,7 @@ class PetpetBackendTests(unittest.TestCase):
             def read(self, _limit: int = -1) -> bytes:
                 return b'{"detail":"error"}'
 
-        namespace['urlopen'] = lambda request, timeout=30: _Resp()
+        namespace['_open_direct'] = lambda request, timeout=30: _Resp()
         with self.assertRaises(RuntimeError):
             namespace['_generate_petpet_meme_sync'](_png((64, 64)))
 
@@ -446,7 +446,8 @@ class MemberAvatarCacheTests(unittest.TestCase):
     def test_members_module_cache_busts_qlogo(self) -> None:
         tree = ast.parse((ROOT / 'TodayWaifu' / 'members.py').read_text(encoding='utf-8-sig'))
         functions = [
-            node for node in tree.body
+            node
+            for node in tree.body
             if isinstance(node, ast.FunctionDef)
             and node.name in {'_cache_busted_avatar_url', '_download_member_avatar'}
         ]
@@ -457,10 +458,12 @@ class MemberAvatarCacheTests(unittest.TestCase):
             return io.BytesIO(b'avatar')
 
         namespace = {
-            'time': SimpleNamespace(time=lambda: 123),
+            'time': SimpleNamespace(time=lambda: 123, sleep=lambda _s: None),
+            '_AVATAR_ATTEMPTS': 2,
+            '_AVATAR_RETRY_DELAY_SECONDS': 0.0,
             'urlparse': urlparse,
             'Request': Request,
-            'urlopen': open_avatar,
+            '_open_direct': open_avatar,
             'logger': _StubLogger(),
             'LOG_PREFIX': '[测试]',
             'URLError': URLError,
@@ -564,7 +567,7 @@ class QqOfficialConfigContractTests(unittest.TestCase):
         for function_name in ('_deliver_role_image', '_deliver_loli_result_image', '_send_local_image'):
             start = source.index(f'async def {function_name}(')
             next_function = source.find('\nasync def ', start + 1)
-            block = source[start:next_function if next_function >= 0 else None]
+            block = source[start : next_function if next_function >= 0 else None]
             self.assertIn('_try_send_official_qq_image(', block)
 
     def test_config_reads_bind_to_the_third_page_instance(self) -> None:

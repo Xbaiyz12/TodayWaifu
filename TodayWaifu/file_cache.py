@@ -10,6 +10,7 @@
 本模块不依赖 gsuid_core 与 TodayWaifu 内其它模块，可独立加载（测试用 importlib
 直接加载）。
 """
+
 from __future__ import annotations
 
 import os
@@ -60,26 +61,6 @@ def read_file_bytes_cached(path: Path) -> bytes:
         _, removed = _LOCAL_BYTES_CACHE.popitem(last=False)
         _LOCAL_BYTES_CACHE_TOTAL_BYTES -= len(removed[2])
     return data
-
-
-def read_file_text_cached(path: Path, encoding: str = 'utf-8') -> str:
-    """以文本形式读取缓存文件，用于角色对照表等体积小、读取频繁的资源。
-
-    解码发生在缓存命中之后，字节层与编码层不共享状态，因此同一路径以不同编码读取
-    不会相互串扰；代价是每次命中都会重新解码，仅适用于小文件。
-    """
-    return read_file_bytes_cached(path).decode(encoding)
-
-
-def clear_file_caches() -> None:
-    """清空内存缓存，供测试与调试隔离状态使用。
-
-    字典与字节计数必须同时归零，否则后续淘汰会以虚高的总量为依据，提前驱逐仍有效的
-    条目。
-    """
-    global _LOCAL_BYTES_CACHE_TOTAL_BYTES
-    _LOCAL_BYTES_CACHE.clear()
-    _LOCAL_BYTES_CACHE_TOTAL_BYTES = 0
 
 
 # 图库表达「一次性授权」的查询参数集合：其取值随签名轮换而变，但指向的资源未变。

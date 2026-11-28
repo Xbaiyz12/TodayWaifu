@@ -5,6 +5,7 @@
 替换或清空这些对象，而不必逐个模块打补丁。
 
 本模块只做定义，不承载业务逻辑；状态的具体失效策略由 invalidation 模块负责。"""
+
 from __future__ import annotations
 
 import asyncio
@@ -57,17 +58,8 @@ CUSTOM_ROLE_DELETE_PENDING: dict[str, PendingCustomRoleDelete] = {}
 _CONTEXT_REGISTRY = ContextRegistry()
 
 
-# 兼容视图：注册表已迁至 daily_repository，但旧调用方仍按模块级名字读取锁与在途任务。
-# 这里保留同一对象的引用而非副本，使两处读到的始终是同一份数据，迁移期间不会出现双份状态。
-_DAILY_CONTEXT_LOCKS: dict[str, asyncio.Lock] = _CONTEXT_REGISTRY.locks  # compatibility view
-
-
 # 每日上下文缓存独立于注册表：值为 (日期键, 上下文)，日期不匹配即视为跨日失效。
 _DAILY_CONTEXT_CACHE: dict[str, tuple[str, DailyContext]] = {}
-
-
-# 与 _DAILY_CONTEXT_LOCKS 同理，共享注册表的在途任务表，避免并发加载同一上下文。
-_DAILY_CONTEXT_INFLIGHT: dict[str, asyncio.Task[DailyContext]] = _CONTEXT_REGISTRY.inflight  # compatibility view
 
 
 # 群成员与群显示名缓存 TTL 固定为 60 秒：成员变动无需即时可见，短 TTL 兼顾新鲜度与查询压力。

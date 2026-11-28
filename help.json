@@ -4,11 +4,27 @@
     "data": [
       {
         "name": "今日老婆",
-        "desc": "抽取今日老婆",
+        "desc": "抽取今日老婆；抽哪个游戏由「默认老婆」配置或指令决定（控制台/「设置默认老婆」）",
         "eg": "今日老婆",
         "need_ck": false,
         "need_sk": false,
         "need_admin": false
+      },
+      {
+        "name": "默认老婆",
+        "desc": "查看当前默认抽取哪个游戏",
+        "eg": "默认老婆",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
+        "name": "设置默认老婆",
+        "desc": "修改默认抽取的游戏：鸣潮/异环/战双/终末地/白银之城（需群主及以上权限）",
+        "eg": "设置默认老婆 异环",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
       },
       {
         "name": "今日老公",
@@ -35,12 +51,28 @@
         "need_admin": false
       },
       {
+        "name": "今日终末地老婆",
+        "desc": "抽取终末地老婆；素材来自自定义上传，先上传角色图片才能抽",
+        "eg": "今日终末地老婆",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
+        "name": "今日白银之城老婆",
+        "desc": "抽取白银之城老婆；素材来自自定义上传，先上传角色图片才能抽",
+        "eg": "今日白银之城老婆",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
         "name": "上传战双老婆图片",
-        "desc": "上传图片到已存在的战双角色文件夹",
+        "desc": "上传图片到已存在的战双角色文件夹（直接发图或引用带图消息都可）",
         "eg": "上传战双老婆图片 露西亚",
         "need_ck": false,
         "need_sk": false,
-        "need_admin": true
+        "need_admin": false
       },
       {
         "name": "今日普通老婆",
@@ -80,16 +112,56 @@
     "desc": "抢、送、娶群友互动玩法",
     "data": [
       {
+        "name": "好感度与积分",
+        "desc": "每天首次发送今日老婆/今日老公/今日战双老婆/今日异环老婆，各得 20 积分并给该角色 +10 好感度；抢、送、离婚会降低角色对该用户的好感度。所有角色对所有人默认 80 好感度，好感度最多给抢夺成功率 ±20% 的加减（80 为基准，实际成功率在基础值 ±20% 之内，例如基础 50% 时是 30%~70%）",
+        "eg": "今日老婆",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
         "name": "抢老婆",
-        "desc": "有概率抢走对方今日老婆",
+        "desc": "有概率抢走对方今日老婆（需自己今日还没有老婆；每天最多 3 次，第 1 次免费，之后每次消耗积分，失败也计次）",
         "eg": "抢老婆 @对方",
         "need_ck": false,
         "need_sk": false,
         "need_admin": false
       },
       {
+        "name": "再抢老婆",
+        "desc": "继续抢一次，与直接发「抢老婆」等价，同样受每日 3 次与积分规则约束",
+        "eg": "再抢老婆 @对方",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
+        "name": "换老婆",
+        "desc": "直接替换当前老婆并重新抽取，无需先离婚，消耗 10 积分",
+        "eg": "换老婆",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
+        "name": "锁定老婆",
+        "desc": "当日老婆无法被他人抢走，消耗 50 积分（每日一次）",
+        "eg": "锁定老婆",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
+        "name": "指定老婆",
+        "desc": "指定今日老婆角色，按配置扣积分（主人免费）",
+        "eg": "今日老婆 雷神",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
         "name": "送老婆",
-        "desc": "把今日老婆送给对方",
+        "desc": "把今日老婆送给对方；抢来或别人送的老婆转送需 20 积分（由赠送方支付）",
         "eg": "送老婆 @对方",
         "need_ck": false,
         "need_sk": false,
@@ -222,11 +294,11 @@
       },
       {
         "name": "上传萝莉图片",
-        "desc": "上传萝莉图片到本地库",
+        "desc": "上传萝莉图片到本地库（直接发图或引用带图消息都可）；开启审核时会先发给审核人确认",
         "eg": "上传萝莉图片 [图片]",
         "need_ck": false,
         "need_sk": false,
-        "need_admin": true
+        "need_admin": false
       },
       {
         "name": "查看萝莉图片",
@@ -303,33 +375,57 @@
     "desc": "创建、上传和管理默认需主人权限（可在对应服务中调整）",
     "data": [
       {
-        "name": "创建老婆",
-        "desc": "创建自定义老婆角色",
-        "eg": "创建老婆 达妮娅",
+        "name": "创建鸣潮老婆",
+        "desc": "创建鸣潮自定义角色（旧命令「创建老婆」仍可用）",
+        "eg": "创建鸣潮老婆 达妮娅",
         "need_ck": false,
         "need_sk": false,
         "need_admin": true
       },
       {
-        "name": "上传老婆图片",
-        "desc": "上传图片绑定到角色",
-        "eg": "上传老婆图片 达妮娅",
+        "name": "上传鸣潮老婆图片",
+        "desc": "上传图片绑定到鸣潮角色（直接发图或引用带图消息都可）；开启审核时会先发给审核人确认，通过后才入库",
+        "eg": "上传鸣潮老婆图片 达妮娅",
         "need_ck": false,
         "need_sk": false,
-        "need_admin": true
+        "need_admin": false
       },
       {
-        "name": "查看老婆图片",
+        "name": "查看鸣潮老婆图片",
         "desc": "查看角色已上传的图片列表",
-        "eg": "查看老婆图片 达妮娅",
+        "eg": "查看鸣潮老婆图片 达妮娅",
         "need_ck": false,
         "need_sk": false,
         "need_admin": true
       },
       {
-        "name": "删除老婆",
+        "name": "删除鸣潮老婆",
         "desc": "删除自定义老婆角色（需二次确认）",
-        "eg": "删除老婆 达妮娅",
+        "eg": "删除鸣潮老婆 达妮娅",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "创建战双/异环/终末地/白银之城老婆",
+        "desc": "手动建角色文件夹：战双建在图库目录 pgr_wife 下，其余建在各自的自定义图堆（按角色ID分目录）",
+        "eg": "创建终末地老婆 佩丽卡",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "上传战双/异环/终末地/白银之城老婆图片",
+        "desc": "上传图片到对应游戏的角色文件夹（直接发图或引用带图消息都可）；开启审核时会先发给审核人确认，通过后才入库",
+        "eg": "上传终末地老婆图片 佩丽卡",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
+        "name": "查看/删除老婆图片",
+        "desc": "查看或删除某个角色已上传的图片（删除按结果里显示的 8 位图片ID）；鸣潮/异环/终末地/白银之城支持，战双请直接管理图库目录",
+        "eg": "查看白银之城老婆图片 薇薇安",
         "need_ck": false,
         "need_sk": false,
         "need_admin": true
@@ -349,6 +445,67 @@
         "need_ck": false,
         "need_sk": false,
         "need_admin": true
+      }
+    ]
+  },
+  "上传审核": {
+    "desc": "上传不再直接入库：图片先发给审核人/审核群，通过后才写入图库（主人/超管自己上传免审核，直接入库）",
+    "data": [
+      {
+        "name": "查看老婆审核",
+        "desc": "查看上传审核是否开启、审核目标是谁、当前待审核数量",
+        "eg": "查看老婆审核",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      },
+      {
+        "name": "设置老婆审核",
+        "desc": "设置审核人或审核群，设置后自动开启审核（需超管/主人权限）",
+        "eg": "设置老婆审核 群 123456（也可用 人:QQ号 或 当前群）",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "开启老婆审核",
+        "desc": "开启上传审核（需超管/主人权限）",
+        "eg": "开启老婆审核",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "关闭老婆审核",
+        "desc": "关闭上传审核，此后上传直接入库（需超管/主人权限）",
+        "eg": "关闭老婆审核",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "同意上传",
+        "desc": "通过一次待审上传：需引用那条审核通知消息再回复（群内需群主及以上，指定到人时仅本人可审）",
+        "eg": "（引用审核通知）同意上传",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "拒绝上传",
+        "desc": "拒绝一次待审上传并删除暂存图片：需引用那条审核通知消息再回复",
+        "eg": "（引用审核通知）拒绝上传",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "查看待审核上传",
+        "desc": "列出当前排队等待审核的上传（编号、角色、张数、上传者）",
+        "eg": "查看待审核上传",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
       }
     ]
   }

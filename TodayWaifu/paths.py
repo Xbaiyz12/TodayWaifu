@@ -4,6 +4,7 @@
 候选链一旦命中即返回，全部落空则返回 None 或可写目录，由调用方决定降级行为；
 此处不复制、不创建内置资源，以免掩盖配置错误或污染用户数据目录。
 """
+
 from __future__ import annotations
 
 import random
@@ -27,6 +28,7 @@ from .constants import (
     _daily_kind_metadata,
 )
 from .role_map_store import migrate_legacy_text_map
+from .custom_targets import custom_role_target
 from .daily_repository import ContextKey
 
 
@@ -90,8 +92,9 @@ def _custom_upload_data_root() -> Path:
     return get_res_path('TodayWaifu')
 
 
-def _custom_upload_role_map_path() -> Path:
-    return _custom_upload_data_root() / 'custom_role_map.json'
+def _custom_upload_role_map_path(target: str = 'wife') -> Path:
+    """自定义角色对照表路径；每个游戏独占一份，鸣潮沿用历史文件名。"""
+    return _custom_upload_data_root() / custom_role_target(target).map_name
 
 
 def _legacy_custom_upload_role_map_path() -> Path:
@@ -121,8 +124,9 @@ def _migrate_custom_role_map() -> None:
         logger.info(f'{LOG_PREFIX} 自定义老婆对照表已从 TXT 迁移为 JSON: {json_path}')
 
 
-def _custom_upload_role_pile_root() -> Path:
-    return _custom_upload_data_root() / 'custom_role_pile'
+def _custom_upload_role_pile_root(target: str = 'wife') -> Path:
+    """自定义角色图片堆根目录；每个游戏独占一份，鸣潮沿用历史目录名。"""
+    return _custom_upload_data_root() / custom_role_target(target).pile_name
 
 
 def _loli_image_root() -> Path:

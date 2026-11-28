@@ -4,6 +4,7 @@
 使重算频率与写入频率解耦：否则高峰期每次写入都会让控制台的下一轮轮询
 触发一次全表聚合，读放大随写入量线性增长。
 """
+
 from __future__ import annotations
 
 import time
@@ -18,10 +19,8 @@ from .shared import (
     STATUS_MIN_RECOMPUTE_SECONDS,
     DailyWifeRecord,
     _today_key,
-    _load_wife_data,
     _daily_bucket_name,
 )
-from .payloads import DailyContext
 
 # 聚合快照的进程内状态，四者语义互相独立：
 # `_STATUS_INFLIGHT` 让并发读取共享同一次查询（单飞合并，避免缓存未命中时的惊群）；
@@ -64,20 +63,6 @@ def _daily_record_count(day_data: object, bucket_name: str) -> int:
     return count
 
 
-async def _today_data() -> DailyContext:
-    """兼容旧的状态读取辅助函数；指标本身使用下方的一次聚合查询。
-
-    旧结构以 `days[日期]` 为入口，这里保持同一读取口径；升级过程中磁盘上
-    可能残留形状不符的历史快照，故各层级缺失时降级为空桶，由调用方按
-    「今日无记录」处理，而不是让类型错误冒泡到状态页。
-    """
-    data = await _load_wife_data()
-    days = data.get('days')
-    # 保留旧数据结构的 days.get(_today_key()) 兼容口径。
-    today = days.get(_today_key()) if isinstance(days, dict) else {}
-    return today if isinstance(today, dict) else {}
-
-
 async def _today_record_counts() -> dict[str, int]:
     """一次数据库聚合产出全部状态指标，避免每个回调各自 hydrate 全部上下文。
 
@@ -92,10 +77,7 @@ async def _today_record_counts() -> dict[str, int]:
         # 高峰期若每次写入都重算，控制台的每一轮轮询都会打一次数据库聚合，
         # 读放大随写入量线性增长，故以短暂的数据滞后换取稳定的读开销。
         # 没有任何写入时不因时间流逝重算——数值不会自行变化，重算纯属空转。
-        fresh_enough = (
-            not _STATUS_STALE
-            or time.monotonic() - _STATUS_COMPUTED_AT < STATUS_MIN_RECOMPUTE_SECONDS
-        )
+        fresh_enough = not _STATUS_STALE or time.monotonic() - _STATUS_COMPUTED_AT < STATUS_MIN_RECOMPUTE_SECONDS
         if fresh_enough:
             return cached[1]
 

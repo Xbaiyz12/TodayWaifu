@@ -18,6 +18,27 @@ from .official_gallery import DEFAULT_GALLERY_BASE_URL
 SHOW_CONFIG_PATH = get_res_path(['TodayWaifu', 'show'])
 
 CONFIG_DEFAULT: Dict[str, GSC] = {
+    '_DividerDefaultGame': GsDivider('默认老婆', ''),
+    'DailyWifeDefaultGame': GsStrConfig(
+        '默认老婆游戏',
+        '不带游戏名的「今日老婆」「老婆列表」等命令抽哪个作品；'
+        '也可在群里发送「设置默认老婆 异环」修改。所选作品未启用时自动回落到鸣潮',
+        '鸣潮',
+        options=['鸣潮', '异环', '战双', '终末地', '白银之城'],
+    ),
+    '_DividerReview': GsDivider('上传审核', ''),
+    'DailyWifeReviewEnabled': GsBoolConfig(
+        '上传需要审核',
+        '开启后，所有「上传 XX 图片」命令都不会直接入库：图片先暂存，并发给下方设置的审核人/审核群，'
+        '由对方引用审核通知回复「同意上传 / 拒绝上传」后才写入图库。关闭则恢复为上传即入库',
+        True,
+    ),
+    'DailyWifeReviewTarget': GsStrConfig(
+        '审核人或审核群',
+        '待审图片发给谁：填「群:群号」发到该群，填「人:QQ号」私聊该人；纯数字按群号处理。'
+        '留空时上传会被拒绝，直到设置完成。也可在群里发送「设置老婆审核 群 群号」',
+        '',
+    ),
     '_DividerImageSource': GsDivider('图片数据源', ''),
     'DailyWifeImageSource': GsStrConfig(
         '图片数据源',
@@ -161,6 +182,28 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
         '可用变量：{name} 角色名，{role_id} 文件夹名称',
         '你今天的战双老婆是{name}。',
     ),
+    '_DividerEndfieldWife': GsDivider('终末地老婆', ''),
+    'DailyWifeEndfieldEnabled': GsBoolConfig(
+        '启用今日终末地老婆',
+        '开启后可使用“今日终末地老婆”；素材完全来自自定义上传（创建终末地老婆 / 上传终末地老婆图片）',
+        True,
+    ),
+    'DailyWifeEndfieldTextTemplate': GsStrConfig(
+        '今日终末地老婆文字模板',
+        '可用变量：{name} 角色名，{role_id} 角色 ID',
+        '你今天的终末地老婆是{name}。',
+    ),
+    '_DividerSilverWife': GsDivider('白银之城老婆', ''),
+    'DailyWifeSilverEnabled': GsBoolConfig(
+        '启用今日白银之城老婆',
+        '开启后可使用“今日白银之城老婆”；素材完全来自自定义上传（创建白银之城老婆 / 上传白银之城老婆图片）',
+        True,
+    ),
+    'DailyWifeSilverTextTemplate': GsStrConfig(
+        '今日白银之城老婆文字模板',
+        '可用变量：{name} 角色名，{role_id} 角色 ID',
+        '你今天的白银之城老婆是{name}。',
+    ),
     '_DividerBasicReply': GsDivider('基础回复设置', ''),
     'DailyWifeSendText': GsBoolConfig(
         '发送文字说明',
@@ -274,8 +317,45 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyWifeRobSuccessRate': GsStrConfig(
         '抢老婆/老公成功率',
-        '0 到 1 之间的小数，例如 0.5 表示 50%；抢老公也复用这个成功率',
+        '0 到 1 之间的小数，例如 0.5 表示 50%；抢老公也复用这个成功率。'
+        '所有角色对所有人默认 80 好感度，好感度最多再给 ±20% 的加减（例如基础 50% 时实际在 30%~70% 之间）',
         '0.5',
+    ),
+    '_DividerDailyWifeEconomy': GsDivider('好感度与积分', ''),
+    'DailyWifeEconomyEnabled': GsBoolConfig(
+        '启用好感度与积分',
+        '关闭后不发放每日积分与好感度，抢老婆也不扣积分、不受好感度影响',
+        True,
+    ),
+    'DailyWifeDailyPoints': GsIntConfig(
+        '每日积分数',
+        '每天首次「今日老婆/今日老公/今日战双老婆/今日异环老婆」发放的积分',
+        20,
+    ),
+    'DailyWifeDailyFavor': GsIntConfig(
+        '每日好感度',
+        '每天首次抽取给该角色的好感度，仅对带角色名的条目生效',
+        10,
+    ),
+    'DailyWifeRobDailyLimit': GsIntConfig(
+        '抢老婆每日次数',
+        '每天最多抢几次：第 1 次免费，之后每次扣积分',
+        3,
+    ),
+    'DailyWifeRobCost': GsIntConfig(
+        '抢老婆每次消耗积分',
+        '第 2 次起每次抢老婆消耗的积分',
+        10,
+    ),
+    'DailyWifeSpecifyCost': GsIntConfig(
+        '指定老婆消耗积分',
+        '所有人均可指定角色；主人免费，其余用户按此值扣积分',
+        100,
+    ),
+    'DailyWifeRerollCost': GsIntConfig(
+        '换老婆消耗积分',
+        '换老婆会直接替换当前老婆并重抽，按此值扣积分',
+        10,
     ),
     'DailyWifeRobSuccessTemplate': GsStrConfig(
         '抢老婆成功文案',
@@ -299,7 +379,7 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyLoliRobSuccessRate': GsStrConfig(
         '抢萝莉成功率',
-        '0 到 1 之间的小数，例如 0.5 表示 50%',
+        '0 到 1 之间的小数，例如 0.5 表示 50%；萝莉没有具体角色，不受好感度影响',
         '0.5',
     ),
     'DailyLoliRobSuccessTemplate': GsStrConfig(
@@ -314,7 +394,7 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyShotaRobSuccessRate': GsStrConfig(
         '抢正太成功率',
-        '0 到 1 之间的小数，例如 0.5 表示 50%',
+        '0 到 1 之间的小数，例如 0.5 表示 50%；正太没有具体角色，不受好感度影响',
         '0.5',
     ),
     'DailyShotaRobSuccessTemplate': GsStrConfig(

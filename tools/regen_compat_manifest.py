@@ -2,6 +2,7 @@
 
 用法: python tools/regen_compat_manifest.py
 """
+
 import ast
 import json
 from pathlib import Path
@@ -51,18 +52,20 @@ def _trigger_manifest() -> list[dict[str, str]]:
 
 def main() -> None:
     manifest = json.loads(MANIFEST_PATH.read_text(encoding='utf-8'))
-    before_configs = json.dumps(manifest.get('configs'), ensure_ascii=False)
-    before_triggers = json.dumps(manifest.get('triggers'), ensure_ascii=False)
+    before = json.dumps(manifest.get('configs'), ensure_ascii=False)
     manifest['configs'] = _config_manifest()
+    after = json.dumps(manifest['configs'], ensure_ascii=False)
+    triggers_before = json.dumps(manifest.get('triggers'), ensure_ascii=False)
+    # 触发器与配置项由同一份快照比对，两者必须一起重生成：只更新 configs 会让
+    # 新增/改名的命令在测试里持续失败，而失败原因看起来像「命令丢失」。
     manifest['triggers'] = _trigger_manifest()
-    after_configs = json.dumps(manifest['configs'], ensure_ascii=False)
-    after_triggers = json.dumps(manifest['triggers'], ensure_ascii=False)
+    triggers_after = json.dumps(manifest['triggers'], ensure_ascii=False)
     MANIFEST_PATH.write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + '\n',
         encoding='utf-8',
     )
-    print('configs 已更新' if before_configs != after_configs else 'configs 无变化')
-    print('triggers 已更新' if before_triggers != after_triggers else 'triggers 无变化')
+    print('configs 已更新' if before != after else 'configs 无变化')
+    print('triggers 已更新' if triggers_before != triggers_after else 'triggers 无变化')
 
 
 if __name__ == '__main__':

@@ -16,7 +16,7 @@ import time
 import random
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlparse
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -24,11 +24,16 @@ from gsuid_core.logger import logger
 from gsuid_core.models import Event
 from gsuid_core.utils.database.models import CoreUser
 
+from .net import _open_direct
 from .paths import _user_key, _daily_rng
 from .state import _MEMBER_CACHE
 from .domain import WifeRecord, MemberCandidate
 from .constants import LOG_PREFIX, _cfg_bool, _cfg_probability
 from .display_name import usable_name, placeholder_name
+
+# qlogo 边缘节点偶发 502，重试一次即可覆盖绝大多数瞬时失败。
+_AVATAR_ATTEMPTS = 2
+_AVATAR_RETRY_DELAY_SECONDS = 0.3
 
 
 def _member_feature_enabled() -> bool:
@@ -101,17 +106,36 @@ def _download_member_avatar(url: str) -> bytes | None:
     对 qlogo 系地址追加一个时间戳参数：该 CDN 对头像下发 ``max-age=2592000``（30 天），
     而头像 URL 本身是「用户 ID 固定拼接」因此永不改变，导致边缘节点可能长期回源旧图。
     时间戳只作用于本次请求，不写回记录，故不会污染存储的地址。实测 qlogo 忽略该参数。
+
+    5xx 重试一次：qlogo 边缘节点偶发 502，同一地址立即重试多能成功，失败一次就放弃会
+    让「娶群友」随机丢头像。
     """
     request_url = _cache_busted_avatar_url(url)
-    try:
-        logger.debug(f'{LOG_PREFIX} 开始下载头像: {request_url}')
-        request = Request(request_url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urlopen(request, timeout=8) as response:
-            # 多读 1 字节用于判定是否超限，避免把超大响应整个载入内存。
-            data = response.read(2 * 1024 * 1024 + 1)
-    except (OSError, ValueError, HTTPError, URLError, TimeoutError) as exc:
-        logger.warning(f'{LOG_PREFIX} 下载群友头像失败: {url} -> {exc}')
-        return None
+    request = Request(request_url, headers={'User-Agent': 'Mozilla/5.0'})
+    logger.debug(f'{LOG_PREFIX} 开始下载头像: {request_url}')
+
+    data = b''
+    for attempt in range(_AVATAR_ATTEMPTS):
+        try:
+            response = _open_direct(request, 8)
+            if response is None:
+                logger.warning(f'{LOG_PREFIX} 下载群友头像失败: {url} -> 响应类型异常')
+                return None
+            with response as handle:
+                # 多读 1 字节用于判定是否超限，避免把超大响应整个载入内存。
+                data = handle.read(2 * 1024 * 1024 + 1)
+            break
+        except HTTPError as exc:
+            retryable = attempt + 1 < _AVATAR_ATTEMPTS and exc.code >= 500
+            if retryable:
+                time.sleep(_AVATAR_RETRY_DELAY_SECONDS)
+                continue
+            logger.warning(f'{LOG_PREFIX} 下载群友头像失败: {url} -> {exc}')
+            return None
+        except (OSError, ValueError, URLError, TimeoutError) as exc:
+            logger.warning(f'{LOG_PREFIX} 下载群友头像失败: {url} -> {exc}')
+            return None
+
     if not data or len(data) > 2 * 1024 * 1024:
         logger.warning(f'{LOG_PREFIX} 头像数据无效或体积过大: {url}')
         return None

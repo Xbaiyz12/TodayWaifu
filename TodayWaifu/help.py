@@ -4,6 +4,7 @@
 的重点不是渲染本身，而是把「渲染结果何时仍然有效」判定清楚：任何参与渲染的资源发生
 变化都必须触发重绘，否则用户会长期看到旧帮助图。
 """
+
 from __future__ import annotations
 
 import json

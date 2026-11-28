@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import time
 
+from .favor import penalize_gift
+from .points import _add_points, _get_balance, _spend_points
 from .shared import (
     LOG_PREFIX,
     Bot,
@@ -54,6 +56,8 @@ GIFT_CONFIRM_TIMEOUT_SECONDS = 60
 GIFT_PENDING_MAX_ENTRIES = 4096
 # 待确认项仅存于内存：进程重启后全部失效，用户重新发起即可，无需持久化。
 _GIFT_PENDING: dict[str, PendingGift] = {}
+# 抢来/别人送的老婆允许转送，但由赠送方支付积分，避免同一条记录在群内免费无限接力。
+SECONDHAND_GIFT_COST = 20
 
 
 def _gift_enabled(kind: str) -> bool:
@@ -153,25 +157,6 @@ def clear_expired_pending_gifts() -> None:
             _GIFT_PENDING.pop(key, None)
 
 
-def clear_pending_gifts_for_user(ev: Event, user_id: str) -> None:
-    """取消当前会话中该用户作为赠送方或接收方的全部待确认请求。
-
-    用户退出关系、被抢或执行其它会使赠送前提失效的操作时调用：待确认项在前置条件
-    已不成立后仍被接受，会造成「记录被抢走却又被送出」的重复状态，因此必须主动撤销。
-
-    只清理当前会话：待确认键以会话为前缀，跨会话的赠送本就互不可见。
-    """
-    context_prefix = f'{_context_key(ev)}:'
-    for key, pending in tuple(_GIFT_PENDING.items()):
-        if not key.startswith(context_prefix):
-            continue
-        # 键的最后一段是目标用户，据此判断接收方身份；赠送方则存在值里。
-        is_recipient = key.rsplit(':', 1)[-1] == user_id
-        is_giver = isinstance(pending, dict) and str(pending.get('giver_id') or '') == user_id
-        if is_recipient or is_giver:
-            _GIFT_PENDING.pop(key, None)
-
-
 async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
     title = _daily_item_title(kind)
     # 功能状态在入口处先行判定：后续步骤会读取上下文并可能登记待确认项，
@@ -212,9 +197,11 @@ async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
         return await _safe_send(bot, f'你今天已经把{title}送出去了~')
     if state == 'divorced':
         return await _safe_send(bot, f'你今天已经和{title}离婚了，没有{title}可以送了~')
-    # 抢来或别人送的记录不再允许转送，防止同一对象在用户之间被无限接力。
+    # 抢来或别人送的记录允许转送，但赠送方要付积分，且只在接受成功时才扣（见接受阶段），
+    # 避免对方拒绝或超时导致积分白扣。
+    secondhand_hint = ''
     if _is_secondhand_wife(giver_data):
-        return await _safe_send(bot, f'这个{title}是抢来或别人送的，不能再送出去哦~')
+        secondhand_hint = f'\n（这个{title}是抢来或别人送的，接受成功后将扣除你 {SECONDHAND_GIFT_COST} 积分）'
 
     target_key = _user_key(ev, target_user_id)
     # 对方已有对象时直接拒绝：接受阶段还会再判一次，此处拦截可避免无谓的等待确认。
@@ -239,7 +226,7 @@ async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
     text = (
         f'{giver_name} 想把今天的{item_text}送给你！\n'
         f'请在 {GIFT_CONFIRM_TIMEOUT_SECONDS} 秒内发送「接受{title}赠送」，'
-        f'或发送「拒绝{title}赠送」，超时自动取消。'
+        f'或发送「拒绝{title}赠送」，超时自动取消。' + secondhand_hint
     )
     await _safe_send(bot, [MessageSegment.at(target_user_id), '\n', text])
 
@@ -276,6 +263,22 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
 
     response: str | None = None
     confirmed_giver_record: WifeRecord | None = None
+    # 抢来/别人送的老婆转送由赠送方付费：锁外先扣，锁内校验失败再退回，
+    # 避免持锁做数据库往返；只有真正转移成功才保留这笔扣费。
+    charged = _is_secondhand_wife((await _load_daily_context(ev))[_daily_bucket_name(kind)].get(giver_id))
+    if charged:
+        try:
+            balance = await _get_balance(giver_id, ev.bot_id)
+        except RuntimeError as exc:
+            return await _safe_send(bot, str(exc))
+        if balance < SECONDHAND_GIFT_COST:
+            return await _safe_send(
+                bot,
+                f'这个{title}是抢来或别人送的，转送需要赠送方支付 {SECONDHAND_GIFT_COST} 积分，'
+                f'但对方只有 {balance} 分，赠送已取消~',
+            )
+        if not await _spend_points(giver_id, ev.bot_id, SECONDHAND_GIFT_COST):
+            return await _safe_send(bot, '赠送方积分不足或刚刚被用掉了，赠送已取消~')
     # 关键临界区：从读取上下文到写回记录全程持锁。发起与确认之间相隔最长 60 秒，
     # 期间赠送方的对象可能被抢、被转送，接受方也可能自己抽到了对象；只有在这里
     # 基于最新状态重新判定，才能避免把已不属于赠送方的记录写进接受方账下。
@@ -293,8 +296,6 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
             response = f'对方已经把{title}送给别人了，赠送已失效~'
         elif state == 'divorced':
             response = f'对方已经和{title}离婚了，赠送已失效~'
-        elif _is_secondhand_wife(giver_data):
-            response = f'这个{title}是抢来或别人送的，不能再送出去，赠送已失效~'
         elif _has_active_wife(context[bucket].get(target_user_id)):
             # 接受方在等待期间自己抽到了对象，此时接受会造成一人持有两份记录。
             response = f'你现在已经有{title}了，不需要接受赠送啦~'
@@ -321,6 +322,10 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
                     updates.append((bucket, giver_id, giver_update))
                 await _save_daily_records(ev, updates)
 
+    # 转移未真正发生（状态失效或记录无法重建）时退回预扣的转送费。
+    if charged and (response is not None or confirmed_giver_record is None):
+        await _add_points(giver_id, ev.bot_id, SECONDHAND_GIFT_COST)
+
     if response is not None:
         return await _safe_send(bot, response)
     # 双重保护：临界区内未确认记录时不可继续发送成功结果。
@@ -328,6 +333,9 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
         return await _safe_send(bot, f'对方现在已经没有{title}可以送给你了，赠送已失效~')
 
     role = confirmed_giver_record.to_role()
+    # 把角色送人，该角色对赠送者降好感；只有带角色名的条目才计入。
+    if kind in ('wife', 'husband', 'nte', 'pgr'):
+        await penalize_gift(giver_id, ev.bot_id, role.name)
     # 结果图归属赠送方（其记录被转出），因此用户键传 giver_id 而非接受方。
     await _send_gift_result_image(
         bot,
@@ -349,18 +357,6 @@ async def _reject_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
         return await _safe_send(bot, f'没有待确认的送{title}请求。')
     _clear_pending_gift(ev, target_user_id, kind)
     await _safe_send(bot, f'已拒绝对方的送{title}请求。')
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 @gift_sv.on_prefix(

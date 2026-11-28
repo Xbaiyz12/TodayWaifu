@@ -4,12 +4,14 @@
 `_image_source('pgr')` 在本地目录与远程图库之间取舍。无论来源如何，记录都写入独立的
 pgr 分桶（与鸣潮、异环相互独立），并在同一用户当天已有持有记录时拒绝重复抽取。
 """
+
 from __future__ import annotations
 
 import time
 import random
 
 from .daily import _build_text
+from .points import _add_points, _get_balance, _spend_points
 from .shared import (
     LOG_PREFIX,
     UPLOAD_IMAGE_MAX_BYTES,
@@ -18,6 +20,7 @@ from .shared import (
     Event,
     WifeRecord,
     RoleCandidate,
+    _cfg,
     logger,
     _cfg_bool,
     _user_key,
@@ -26,10 +29,12 @@ from .shared import (
     _safe_send,
     _wife_state,
     pgr_wife_sv,
+    custom_role_sv,
     _pgr_wife_root,
     _record_to_dict,
     image_upload_sv,
     specify_wife_sv,
+    _is_specify_free,
     _send_role_image,
     _pick_role_record,
     _record_from_dict,
@@ -44,8 +49,9 @@ from .shared import (
     _invalidate_candidate_cache,
 )
 from .executor import run_blocking
-from .image_input import image_hash_id, read_image_bytes, collect_image_refs
+from .image_input import image_hash_id, collect_image_refs, prepare_upload_image
 from .folder_gallery import find_named_role_directory
+from .review import _submit_to_review, move_staged_images
 
 
 def _unique_pgr_image_path(role_dir: Path, suffix: str, index: int) -> Path:
@@ -60,12 +66,15 @@ def _unique_pgr_image_path(role_dir: Path, suffix: str, index: int) -> Path:
         counter += 1
 
 
-def _save_pgr_image(role_dir: Path, source: str, index: int) -> Path | None:
-    image_data = read_image_bytes(source, UPLOAD_IMAGE_MAX_BYTES)
-    # 超限或来源不是图片时返回 None，由调用方计入失败，不影响同批其余图片的落盘
+def _save_pgr_image(role_dir: Path, source: str, index: int) -> tuple[Path, bool] | None:
+    # 引用消息带的是原图（常见 20MB+），超限时重编码而不是拒收；
+    # 来源根本不是图片时仍返回 None，由调用方计入失败，不影响同批其余图片的落盘
+    image_data = prepare_upload_image(source, UPLOAD_IMAGE_MAX_BYTES)
     if image_data is None:
         return None
-    data, suffix = image_data
+    data, suffix, shrunk = image_data
+    if shrunk:
+        logger.info(f'{LOG_PREFIX} 战双原图超限，已压缩后保存: {len(data)} 字节 -> {suffix}')
     path = _unique_pgr_image_path(role_dir, suffix, index)
     path.write_bytes(data)
     return path
@@ -96,21 +105,37 @@ async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
             f'请同时发送图片和命令，例如：上传战双老婆图片 {role_dir.name}',
         )
 
+    # 审核开启时由审核队列接管：图片进暂存区，通过后才写入角色文件夹
+    if await _submit_to_review(
+        bot,
+        ev,
+        kind='pgr',
+        target='pgr',
+        role_name=role_dir.name,
+        title='战双老婆',
+        image_refs=image_refs,
+    ):
+        return
+
     saved: list[Path] = []
     failed = 0
+    shrunk_count = 0
     # 单张失败不中断整批：附件中可能混有非图片内容或超出体积上限的图片，已成功的部分仍应
     # 落盘并回报，失败数量单独统计后附在结果里
     for index, image_ref in enumerate(image_refs, 1):
-        path = await run_blocking(_save_pgr_image, role_dir, image_ref, index)
-        if path is None:
+        result = await run_blocking(_save_pgr_image, role_dir, image_ref, index)
+        if result is None:
             failed += 1
         else:
+            path, shrunk = result
             saved.append(path)
+            if shrunk:
+                shrunk_count += 1
 
     if not saved:
         return await _safe_send(
             bot,
-            f'【{role_dir.name}】上传图片失败，请确认消息里附带的是图片。',
+            f'【{role_dir.name}】上传图片失败：图片读取不到，链接可能已过期，请直接把图片发出来再试一次。',
         )
 
     # 候选缓存必须失效：否则新上传的图片要等 TTL 到期才会进入抽取池
@@ -123,7 +148,86 @@ async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
     ]
     if failed:
         lines.append(f'失败：{failed} 张')
+    # 引用原图超限时会被等比压缩后落盘，明说才不会让用户以为画质被无故改动
+    if shrunk_count:
+        lines.append(f'其中 {shrunk_count} 张原图较大，已等比压缩后保存')
     await _safe_send(bot, '\n'.join(lines))
+
+
+async def _finalize_reviewed_pgr_upload(item: dict) -> tuple[bool, str]:
+    """审核通过后把暂存图片写入战双角色文件夹。"""
+    role_name = str(item.get('role_name') or '')
+    # 目录可能在等待审核期间被删除或改名，按通过时的实际目录重新定位
+    role_dir = await run_blocking(find_named_role_directory, _pgr_wife_root(), role_name)
+    if role_dir is None:
+        return False, f'战双图库中已不存在角色文件夹【{role_name}】，请让管理员先创建后再上传。'
+
+    moved, failed = await run_blocking(move_staged_images, item, role_dir, _unique_pgr_image_path)
+    if not moved:
+        return False, f'【{role_name}】入库失败：暂存图片已丢失，请重新上传。'
+
+    # 候选缓存必须失效：否则新上传的图片要等 TTL 到期才会进入抽取池
+    _invalidate_candidate_cache()
+    lines = [
+        f'上传成功：战双老婆【{role_name}】{len(moved)} 张',
+        f'图片ID：{", ".join(image_hash_id(path) for path in moved)}',
+    ]
+    if failed:
+        lines.append(f'失败：{failed} 张')
+    return True, '\n'.join(lines)
+
+
+# 角色目录名长度上限：目录名会出现在抽取结果与提示里，过长在手机气泡中折行难看；
+# 限制长度同时压缩了误粘贴（整段聊天记录）造成的破坏面。
+_PGR_ROLE_NAME_MAX_LEN = 32
+
+
+def _create_pgr_role_directory(role_name: str) -> tuple[str, bool, str | None]:
+    """在战双图库根目录下建一个角色文件夹，返回 (目录名, 是否新建, 错误文案)。
+
+    上传命令只认已存在的目录（目录名即角色名，凭空创建会把拼写错误固化成新角色），
+    所以「建文件夹」必须是独立的一步。这里把可写范围严格限制在根目录的一级子目录：
+    带路径分隔符、`..` 或以 `.` 开头的名字一律拒绝，从而不会出现 `../../config` 这类落点。
+    """
+    name = str(role_name or '').strip().strip('"“”‘’')
+    if not name:
+        return '', False, '请输入角色名，例如：创建战双老婆 露西亚'
+    if len(name) > _PGR_ROLE_NAME_MAX_LEN:
+        return '', False, f'角色名太长了，最多 {_PGR_ROLE_NAME_MAX_LEN} 个字符。'
+    if any(sep in name for sep in ('/', '\\')) or name in ('.', '..') or name.startswith('.'):
+        return '', False, '角色名不能包含路径分隔符，也不能以 . 开头。'
+
+    root = _pgr_wife_root()
+    # 已存在时复用原目录名（大小写可能不同）：重复创建不应产生第二个同义目录
+    existing = find_named_role_directory(root, name)
+    if existing is not None:
+        return existing.name, False, None
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        (root / name).mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        logger.warning(f'{LOG_PREFIX} 创建战双角色目录失败: {root / name} -> {exc}')
+        return '', False, '创建角色文件夹失败，请检查图库目录的写入权限。'
+    return name, True, None
+
+
+async def _send_create_pgr_role(bot: Bot, ev: Event) -> None:
+    role_name, created, error = await run_blocking(_create_pgr_role_directory, ev.text)
+    if error:
+        return await _safe_send(bot, error)
+    if created:
+        # 空目录不产生候选，无需失效缓存；真正影响抽取池的是随后的上传动作
+        await _safe_send(
+            bot,
+            f'战双角色文件夹创建成功【{role_name}】\n'
+            f'接下来发送「上传战双老婆图片 {role_name}」并附带图片即可。',
+        )
+    else:
+        await _safe_send(
+            bot,
+            f'战双角色文件夹已存在【{role_name}】\n'
+            f'可直接发送「上传战双老婆图片 {role_name}」补充图片。',
+        )
 
 
 def _pgr_candidates_by_name(
@@ -132,11 +236,7 @@ def _pgr_candidates_by_name(
 ) -> tuple[RoleCandidate, ...]:
     # 归一化后整体比较：不同来源对间隔号的写法不一致，逐字比较会把同一角色判成两个
     target = _normalize_role_name(specified_name).casefold()
-    return tuple(
-        candidate
-        for candidate in candidates
-        if _normalize_role_name(candidate.name).casefold() == target
-    )
+    return tuple(candidate for candidate in candidates if _normalize_role_name(candidate.name).casefold() == target)
 
 
 def _stored_pgr_record(raw: object) -> WifeRecord | None:
@@ -154,9 +254,7 @@ def _stored_pgr_record(raw: object) -> WifeRecord | None:
     return record
 
 
-async def _ensure_daily_pgr_wife_record(
-    ev: Event, specified_role: 'RoleCandidate | None' = None
-) -> WifeRecord | None:
+async def _ensure_daily_pgr_wife_record(ev: Event, specified_role: 'RoleCandidate | None' = None) -> WifeRecord | None:
     key = _user_key(ev)
     bucket = _daily_bucket_name('pgr')
     context = await _load_daily_context(ev)
@@ -218,16 +316,23 @@ async def _send_daily_pgr_wife(
 
     is_master = _is_master(ev)
     is_debug_active = _cfg_bool('DailyWifeDebugMode', False) and is_master
+    # 入口由 SV 权限托管（specify_wife_sv 默认 pm=1，仅主人/超管可用）；进入之后只有
+    # 核心配置 masters 名单内的用户免费，超管等其余用户按 DailyWifeSpecifyCost 扣积分。
+    specify_free = _is_specify_free(ev)
     specified_name = _normalize_role_name(specified_name)
     # 仅 Debug 模式保持临时预览不落库；指定角色同样写入每日记录，0 点随记录重置。若把指定
     # 也当作临时预览，指定结果不进记录，抢/送/离婚将全部读不到目标
     is_transient_draw = is_debug_active
 
     specified_role: RoleCandidate | None = None
+    try:
+        specify_cost = max(0, int(_cfg('DailyWifeSpecifyCost') or 100))
+    except (TypeError, ValueError):
+        specify_cost = 100
+    specify_charged = False
+
     if specified_name and not is_transient_draw:
-        matched = _pgr_candidates_by_name(
-            await _load_pgr_wife_candidates(), specified_name
-        )
+        matched = _pgr_candidates_by_name(await _load_pgr_wife_candidates(), specified_name)
         if not matched:
             return await _safe_send(
                 bot,
@@ -277,13 +382,28 @@ async def _send_daily_pgr_wife(
                 )
         record = _pick_role_record(candidates, random)
     else:
+        # 指定费用在全部校验之后、抽取之前扣除；抽不到图时退回。
+        if specified_role is not None and not specify_free:
+            try:
+                balance = await _get_balance(ev.user_id, ev.bot_id)
+            except RuntimeError as exc:
+                return await _safe_send(bot, str(exc))
+            if balance < specify_cost:
+                return await _safe_send(
+                    bot,
+                    f'指定战双老婆需要 {specify_cost} 积分（主人免费），你还有 {balance} 分。',
+                )
+            if not await _spend_points(ev.user_id, ev.bot_id, specify_cost):
+                return await _safe_send(bot, '兑换失败，积分可能刚刚被用掉了，稍后再试试。')
+            specify_charged = True
         record = await _ensure_daily_pgr_wife_record(ev, specified_role=specified_role)
     if record is None:
+        if specify_charged:
+            await _add_points(ev.user_id, ev.bot_id, specify_cost)
         root = _pgr_wife_root()
         return await _safe_send(
             bot,
-            '战双老婆图库里还没有可用图片。\n'
-            f'把图片放成“{root}\\角色名\\图片文件”即可。',
+            f'战双老婆图库里还没有可用图片。\n把图片放成“{root}\\角色名\\图片文件”即可。',
         )
 
     # 按图片来源选择发送通道：远程 URL 交给共享发送器下载与压缩，本地路径交由 _send_local_image
@@ -345,6 +465,28 @@ async def daily_pgr_wife_prefix(bot: Bot, ev: Event) -> None:
 )
 async def daily_pgr_wife(bot: Bot, ev: Event) -> None:
     await _send_daily_pgr_wife(bot, ev, '')
+
+
+@custom_role_sv.on_prefix(
+    ('创建战双老婆', '战双老婆创建'),
+    block=True,
+    to_ai="""为战双老婆图库新建一个角色文件夹（后续上传图片必须落在已存在的文件夹里）。
+    仅当用户明确要创建某个战双角色文件夹时调用。
+    Args:
+        text: 战双角色名，例如“露西亚”。
+    """,
+    covers=['在战双老婆图库中新建角色文件夹，供「上传战双老婆图片」使用'],
+    aliases=['今日老婆·创建战双老婆'],
+)
+async def create_pgr_wife_role(bot: Bot, ev: Event) -> None:
+    # 挂在自定义角色服务上（pm=1）而不是抽取服务：本命令会写磁盘，
+    # 与「今日战双老婆」的开放抽取权限不同级
+    await _send_create_pgr_role(bot, ev)
+
+
+# 裸命令兜底：prefix 不匹配「只有命令本身」的消息（trigger._check_prefix 要求更长），
+# 只发「创建战双老婆」会毫无反应，这里用 fullmatch 让处理器给出用法提示。
+custom_role_sv.on_fullmatch(('创建战双老婆', '战双老婆创建'), block=True)(create_pgr_wife_role)
 
 
 @image_upload_sv.on_command(

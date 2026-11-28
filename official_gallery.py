@@ -16,16 +16,14 @@ import os
 from urllib.parse import urlparse
 
 DEFAULT_GALLERY_BASE_URL = (
-    os.environ.get('TODAYWAIFU_GALLERY_BASE_URL') or 'https://twf.xlinxc.cn/v1'
-).strip().rstrip('/')
+    (os.environ.get('TODAYWAIFU_GALLERY_BASE_URL') or 'https://twf.xlinxc.cn/v1').strip().rstrip('/')
+)
 
 # 只用于「升级时识别需要强制改写的旧地址」，不会真的去访问。
 # 域名变更时用环境变量 TODAYWAIFU_LEGACY_GALLERY_HOSTS 追加旧域名即可，不必改代码。
 OFFICIAL_GALLERY_HOST = (urlparse(DEFAULT_GALLERY_BASE_URL).hostname or '').lower()
 LEGACY_GALLERY_HOSTS = tuple(
     host.strip().lower()
-    for host in (
-        os.environ.get('TODAYWAIFU_LEGACY_GALLERY_HOSTS') or 'twfapi.xlinxc.cn'
-    ).split(',')
+    for host in (os.environ.get('TODAYWAIFU_LEGACY_GALLERY_HOSTS') or 'twfapi.xlinxc.cn').split(',')
     if host.strip()
 )

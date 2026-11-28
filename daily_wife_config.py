@@ -88,9 +88,8 @@ if not _FORCED_URL_MIGRATION_MARKER.is_file():
             if _current:
                 try:
                     from urllib.parse import urlparse as _urlparse
-                    _host = (
-                        _urlparse(_current if '://' in _current else 'https://' + _current).hostname or ''
-                    ).lower()
+
+                    _host = (_urlparse(_current if '://' in _current else 'https://' + _current).hostname or '').lower()
                 except Exception:
                     _host = ''
                 _rewrite = _host in _LEGACY_OFFICIAL_HOSTS
