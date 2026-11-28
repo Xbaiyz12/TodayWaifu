@@ -178,6 +178,14 @@ class _FakeBot:
         return ['9001']
 
 
+class _NoIdBot(_FakeBot):
+    """模拟「消息发出去了但适配器不回 message_id」的桥接层。"""
+
+    async def target_send(self, message, target_type, target_id, *_args, **_kwargs):
+        self.sent.append((target_type, target_id, message))
+        return []
+
+
 class ReviewTargetTests(unittest.TestCase):
     def test_parses_group_and_direct_forms(self) -> None:
         self.assertEqual(review.parse_review_target('群:123456'), ('group', '123456'))
@@ -448,6 +456,48 @@ class ReviewFlowTests(unittest.TestCase):
         # 最后一条必须带上待审图片本身，审核人才看得到要审什么
         self.assertTrue(str(self.bot.sent[-1][2]).startswith('img:'))
         self.assertIn('已提交审核', str(STATE.sent[-1]))
+
+    def test_send_result_classifies_delivery_shapes(self) -> None:
+        self.assertEqual(review._send_result(['9001']), '9001')
+        self.assertEqual(review._send_result([]), '')
+        self.assertIsNone(review._send_result(None))
+
+    def test_notice_without_message_id_keeps_item(self) -> None:
+        # 通知发出去但适配器不回 message_id：不能误判成发送失败把整批图丢掉，
+        # 应降级为「同意上传 #编号」审核
+        self.bot = _NoIdBot()
+        STATE.cfg = {'DailyWifeReviewEnabled': True, 'DailyWifeReviewTarget': '群:999'}
+        self.assertTrue(self._submit())
+        items = asyncio.run(review.pending_items())
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['review_msg_id'], '')
+        self.assertIn('已提交审核', str(STATE.sent[-1]))
+
+    def test_approve_by_item_number_without_reply(self) -> None:
+        self.bot = _NoIdBot()
+        STATE.cfg = {'DailyWifeReviewEnabled': True, 'DailyWifeReviewTarget': '群:999'}
+        self._submit()
+        item = asyncio.run(review.pending_items())[0]
+
+        ev = _event(user_id='333', user_pm=2, reply_id='', text=f'#{item["id"]}')
+        asyncio.run(review.review_approve(self.bot, ev))
+
+        self.assertEqual(len(self.finalized), 1)
+        self.assertEqual(asyncio.run(review.pending_items()), [])
+        self.assertIn('@111', str(self.bot.sent[-1][2]))
+
+    def test_number_review_respects_reviewer_permission(self) -> None:
+        self.bot = _NoIdBot()
+        STATE.cfg = {'DailyWifeReviewEnabled': True, 'DailyWifeReviewTarget': '群:999'}
+        self._submit()
+        item = asyncio.run(review.pending_items())[0]
+
+        ev = _event(user_id='333', user_pm=6, reply_id='', text=f'#{item["id"]}')
+        asyncio.run(review.review_approve(self.bot, ev))
+
+        self.assertEqual(self.finalized, [])
+        self.assertEqual(len(asyncio.run(review.pending_items())), 1)
+        self.assertIn('群主及以上', str(STATE.sent[-1]))
 
     def test_approve_finalizes_and_notifies_uploader(self) -> None:
         STATE.cfg = {'DailyWifeReviewEnabled': True, 'DailyWifeReviewTarget': '群:999'}

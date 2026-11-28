@@ -471,6 +471,19 @@ def _raw_bot(bot_id: str) -> object | None:
     return active.get(bot_id)
 
 
+def _send_result(ids: object) -> str | None:
+    """把 target_send 的返回规范化。
+
+    - 有消息 id：返回 id 字符串
+    - 已送达但适配器没回 id：返回 ''（部分适配器/桥接层不回传 id，消息其实发出去了）
+    - 未送达（连接不存在、被作用域静默等）：返回 None
+    """
+    if ids is None:
+        return None
+    sent_id = _first_message_id(ids)
+    return sent_id if sent_id else ''
+
+
 async def _send_to(
     bot: Bot,
     item: dict,
@@ -483,31 +496,28 @@ async def _send_to(
     # 优先用上传时的那个 bot 发送：审核群/审核人可能属于另一个连接，用审核动作时的
     # bot 不一定在目标会话里。取不到实例时再回退到当前 bot，尽量把通知送出去。
     #
-    # need_id=False 用于「只关心发没发出去」的消息（如逐张发的待审图片）：部分适配器
-    # 发图片不回消息 id，按 id 判成败会把正常发送记成失败。此时成功统一回空串、失败回 None。
+    # 返回值约定（'' 与 None 语义不同，不能混用）：
+    #   非空 id   —— 已送达且拿到 message_id，可作为「引用审核」的锚点
+    #   ''        —— 已送达但拿不到 id，只能走「编号审核」兜底
+    #   None      —— 没发出去，调用方应按失败处理
+    # need_id=False 用于「只关心发没发出去」的消息（如逐张发的待审图片）。
     raw = _raw_bot(str(item.get('bot_id') or ''))
     if raw is not None:
         try:
-            ids = await raw.target_send(
-                message,
-                target_type,
-                target_id,
-                str(item.get('bot_id') or ''),
-                str(item.get('bot_self_id') or ''),
-                '',
+            return _send_result(
+                await raw.target_send(
+                    message,
+                    target_type,
+                    target_id,
+                    str(item.get('bot_id') or ''),
+                    str(item.get('bot_self_id') or ''),
+                    '',
+                )
             )
-            sent_id = _first_message_id(ids)
-            if sent_id is None and not need_id:
-                return ''
-            return sent_id
         except Exception as exc:
             logger.warning(f'{LOG_PREFIX} 经原 bot 发送失败，回退当前连接: {exc}')
     try:
-        ids = await bot.target_send(message, target_type, target_id)
-        sent_id = _first_message_id(ids)
-        if sent_id is None and not need_id:
-            return ''
-        return sent_id
+        return _send_result(await bot.target_send(message, target_type, target_id))
     except Exception as exc:
         logger.warning(f'{LOG_PREFIX} 发送失败 {target_type}/{target_id}: {exc}')
         return None
@@ -521,7 +531,8 @@ def _notice_text(item: dict) -> str:
         f'来源：{source}\n'
         f'图片：{len(item.get("images") or [])} 张\n'
         '——————\n'
-        '请引用本条消息并回复：同意上传 / 拒绝上传'
+        '请引用本条消息并回复：同意上传 / 拒绝上传\n'
+        f'引用不可用时也可直接发送：同意上传 #{item["id"]} / 拒绝上传 #{item["id"]}'
     )
 
 
@@ -532,17 +543,20 @@ async def send_review_notice(bot: Bot, item: dict) -> str | None:
     if target_type not in ('group', 'direct') or not target_id:
         return '审核目标无效，请管理员重新设置：设置老婆审核 群 群号'
 
-    # 先发文本再发图片：文本的 message_id 是引用匹配的锚点，拿不到它这次审核就无法认领
+    # 先发文本再发图片：文本的 message_id 是引用匹配的锚点
     msg_id = await _send_to(bot, item, _notice_text(item), target_type, target_id)
-    if not msg_id:
-        # 拿不到消息 id 时审核无法继续：审核人引用的是这条消息，没有 id 就认不出引用的是哪次上传
+    if msg_id is None:
+        # 没发出去：审核人什么都看不到，这批图只能退回
         return (
             '审核通知发送失败：请确认机器人仍在审核群内。\n'
             '若审核目标属于另一个机器人（例如官机配到了 onebot 的群号），需要在当前机器人所在的群'
             '发送「设置老婆审核 当前群」，为它单独设置目标。'
         )
-    item['review_msg_id'] = msg_id
-    await _update_item(item)
+    if msg_id:
+        # 拿得到 id 才能按「引用回复」认领；拿不到（''）时通知已发出，
+        # 降级为「同意上传 #编号」审核，不再把整批图误判为发送失败而丢弃
+        item['review_msg_id'] = msg_id
+        await _update_item(item)
 
     failed = 0
     total = 0
@@ -599,6 +613,23 @@ async def find_by_reply(reply_id: object) -> dict | None:
     return None
 
 
+async def find_by_id(item_id: object) -> dict | None:
+    """按条目编号取待审项。
+
+    引用审核依赖 message_id，但部分适配器/桥接层发送后不回传 id，通知明明发出去了
+    却绑不上锚点。通知文案里本来就带「#编号」，允许直接按编号认领是零成本的兜底。
+    """
+    text = str(item_id or '').strip()
+    if not text:
+        return None
+    async with _QUEUE_LOCK:
+        data = await run_blocking(_load_queue)
+        for item in data['items']:
+            if str(item.get('id')) == text:
+                return dict(item)
+    return None
+
+
 async def take_item(item_id: object) -> dict | None:
     """取走并移除条目；已被别的审核人处理时返回 None，避免同一批图重复入库。"""
     async with _QUEUE_LOCK:
@@ -635,16 +666,36 @@ def _permission_text(item: dict) -> str:
     return '只有群主及以上可以审核这次上传。'
 
 
+_ITEM_NO_RE = re.compile(r'#?\s*(\d{1,6})')
+
 async def _resolve_item(ev: Event) -> tuple[dict | None, str | None]:
+    """定位这次审核针对的条目：优先引用回复，其次消息里的「#编号」。
+
+    编号兜底覆盖两种场景：适配器不回 message_id 导致通知没绑上锚点；审核人
+    （如官机场景）的客户端不支持引用。两条路都走不通时才提示格式。
+    """
+    text = str(getattr(ev, 'text', '') or '').strip()
     reply_id = str(getattr(ev, 'reply_id', '') or '').strip()
-    if not reply_id:
-        return None, '请引用那条上传审核通知再回复「同意上传」或「拒绝上传」。'
-    item = await find_by_reply(reply_id)
-    if item is None:
+    if reply_id:
+        item = await find_by_reply(reply_id)
+        if item is not None:
+            if not _reviewer_allowed(ev, item):
+                return None, _permission_text(item)
+            return item, None
+        # 引用匹配不到：可能是没绑上锚点的通知，也可能是引用了无关消息，
+        # 继续尝试编号而不是直接报错
+
+    match = _ITEM_NO_RE.fullmatch(text)
+    if match:
+        item = await find_by_id(match.group(1))
+        if item is not None:
+            if not _reviewer_allowed(ev, item):
+                return None, _permission_text(item)
+            return item, None
+
+    if reply_id:
         return None, '这条消息不是待审核的上传通知，或该上传已经被处理过了。'
-    if not _reviewer_allowed(ev, item):
-        return None, _permission_text(item)
-    return item, None
+    return None, '请引用审核通知回复「同意上传 / 拒绝上传」，或发送「同意上传 #编号」（编号见审核通知）。'
 
 
 async def finalize_item(item: dict) -> tuple[bool, str]:
@@ -751,6 +802,13 @@ async def review_reject(bot: Bot, ev: Event) -> None:
     await _safe_send(bot, f'已拒绝：{title}，已通知上传者{tail}')
 
 
+# 编号审核兜底：引用不可用（平台不回 message_id / 客户端不支持引用）时，
+# 「同意上传 #3」这类带编号的消息不会被 fullmatch 命中，再登记一份 prefix。
+# 裸命令仍由上面的 fullmatch 覆盖（core 的 prefix 匹配要求消息严格长于命令词）。
+review_sv.on_prefix(('同意上传', '通过上传', '上传通过'), block=True)(review_approve)
+review_sv.on_prefix(('拒绝上传', '驳回上传', '上传拒绝'), block=True)(review_reject)
+
+
 def _mask_user_id(raw: object) -> str:
     """列表里把上传者账号打码。
 
@@ -780,7 +838,7 @@ async def review_list(bot: Bot, ev: Event) -> None:
         )
     if len(items) > 10:
         lines.append(f'…… 另有 {len(items) - 10} 条')
-    lines.append('引用对应审核通知回复「同意上传」或「拒绝上传」')
+    lines.append('引用审核通知回复「同意上传 / 拒绝上传」，或直接发送「同意上传 #编号」')
     await _safe_send(bot, '\n'.join(lines))
 
 
@@ -879,5 +937,5 @@ async def review_view(bot: Bot, ev: Event) -> None:
         lines.append('注意：尚未设置审核目标，上传会被拒绝。')
     lines.append('主人/超管上传的图片不经过审核，直接入库。')
     lines.append('设置：设置老婆审核 群 群号 / 设置老婆审核 人 QQ号 / 设置老婆审核 当前群')
-    lines.append('审核：引用审核通知后回复 同意上传 / 拒绝上传')
+    lines.append('审核：引用审核通知后回复 同意上传 / 拒绝上传；引用不可用时发 同意上传 #编号')
     await _safe_send(bot, '\n'.join(lines))
