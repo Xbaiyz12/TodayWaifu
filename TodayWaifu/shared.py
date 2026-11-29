@@ -241,27 +241,18 @@ from ..daily_wife_config import DailyWifeConfig
 help_sv = SV('今日老婆-帮助', priority=0)
 custom_role_sv = SV('今日老婆-自定义老婆', pm=1, priority=2)
 # 群主即可改：默认抽哪个作品是「这个群」的偏好，不是全局策略，没必要收到超管层。
-# 与其余管理类服务（pm=1）不同，这里刻意降到 2，让群主能自己调。
 default_game_sv = SV('今日老婆-默认游戏', pm=2, priority=2)
-# 查询单独一个 SV，且不设 pm（= 所有人可查）。core 对权限不足是静默跳过、不给任何提示，
-# 若把查询也留在 pm=2 的服务里，普通群员发「默认老婆」会像机器人没反应一样。
+# 查询不设 pm（所有人可查）：core 对权限不足是静默跳过，跟着设置走会像机器人没反应。
 default_game_view_sv = SV('今日老婆-默认老婆查询', priority=2)
 assign_wife_sv = SV('今日老婆-分配老婆', pm=1, priority=2)
 assign_husband_sv = SV('今日老婆-分配老公', pm=1, priority=2)
 loli_manage_sv = SV('今日老婆-萝莉图库管理', pm=1, priority=2)
-# 上传对所有人开放（不设 pm）：把关交给审核队列，上传者是谁不再决定能否入库。
-# 审核本身不设 pm，改在处理器里判定身份——私聊场景的 user_pm 由适配器上报、
-# 并不等于「群主」，靠 SV 的 pm 判定会把合法的审核人挡掉。
+# 上传对所有人开放：把关交给审核队列，上传者是谁不再决定能否入库。
 review_sv = SV('今日老婆-上传审核', priority=2)
 image_upload_sv = SV('今日老婆-图片上传', priority=2)
 # 设置审核人/审核群是全局策略，收到超管层
 review_admin_sv = SV('今日老婆-审核设置', pm=1, priority=2)
-# 查询同样拆出来单独放行：权限不足在 core 里是静默跳过，查询若跟着设置走，
-# 普通群员发「查看老婆审核」会像是机器人没反应
 review_view_sv = SV('今日老婆-审核查询', priority=2)
-# 默认 pm=1（仅主人/超管可进），实际以 data/plugins_configs 的配置为准：SV 的 pm 会被部署
-# 配置覆盖，本机那份写的是 6，即「所有人可用、按 DailyWifeSpecifyCost 扣积分（masters 免费）」。
-# 两处不一致是已知状态，改动前请先看配置，否则会以为改了代码却没生效。
 specify_wife_sv = SV('今日老婆-指定老婆', pm=1, priority=2)
 wife_list_sv = SV('今日老婆-老婆列表', priority=3)
 husband_list_sv = SV('今日老婆-老公列表', priority=3)
@@ -522,10 +513,7 @@ def _is_master(ev: Event) -> bool:
 
 
 def _is_specify_free(ev: Event) -> bool:
-    """指定角色时的免费判定。
-
-    自建白名单已随上游移除，现在只认主人免费；其余用户按配置扣积分。
-    """
+    """指定角色免费判定：自建白名单移除后只认主人，其余用户按配置扣积分。"""
     return _is_master(ev)
 
 

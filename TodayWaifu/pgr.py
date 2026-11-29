@@ -322,8 +322,7 @@ async def _send_daily_pgr_wife(
 
     is_master = _is_master(ev)
     is_debug_active = _cfg_bool('DailyWifeDebugMode', False) and is_master
-    # 入口由 SV 权限托管（specify_wife_sv 默认 pm=1，仅主人/超管可用）；进入之后只有
-    # 核心配置 masters 名单内的用户免费，超管等其余用户按 DailyWifeSpecifyCost 扣积分。
+    # 入口由 SV 权限托管；进入之后只有核心配置 masters 名单内的用户免费扣费豁免。
     specify_free = _is_specify_free(ev)
     specified_name = _normalize_role_name(specified_name)
     # 仅 Debug 模式保持临时预览不落库；指定角色同样写入每日记录，0 点随记录重置。若把指定
