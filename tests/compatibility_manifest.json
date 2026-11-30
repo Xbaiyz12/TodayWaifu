@@ -259,6 +259,14 @@
         "expr": "GsStrConfig('今日正太文字模板', '今日正太的文字说明模板', '你今天的正太来啦！')"
       },
       {
+        "key": "_DividerMasterWhitelist",
+        "expr": "GsDivider('主人权限白名单', '')"
+      },
+      {
+        "key": "DailyWifeMasterWhitelist",
+        "expr": "GsListStrConfig('主人权限白名单 QQ', '填写 QQ 号或 openid 列表；名单内的用户在本插件内享有与主人相同的权限：指定角色免费、抢老婆不受每日次数限制、可使用 Debug 预览。只影响今日老婆插件，不改变 GsCore 全局主人名单。', [])"
+      },
+      {
         "key": "_DividerRob",
         "expr": "GsDivider('抢夺设置', '')"
       },
@@ -667,6 +675,31 @@
       "file": "TodayWaifu/loli.py",
       "function": "delete_loli",
       "decorator": "loli_manage_sv.on_command('删除萝莉图片', block=True)"
+    },
+    {
+      "file": "TodayWaifu/master_whitelist_cmd.py",
+      "function": "add_master_whitelist",
+      "decorator": "master_whitelist_sv.on_fullmatch(ADD_COMMANDS, block=True)"
+    },
+    {
+      "file": "TodayWaifu/master_whitelist_cmd.py",
+      "function": "add_master_whitelist",
+      "decorator": "master_whitelist_sv.on_prefix(ADD_COMMANDS, block=True)"
+    },
+    {
+      "file": "TodayWaifu/master_whitelist_cmd.py",
+      "function": "remove_master_whitelist",
+      "decorator": "master_whitelist_sv.on_fullmatch(REMOVE_COMMANDS, block=True)"
+    },
+    {
+      "file": "TodayWaifu/master_whitelist_cmd.py",
+      "function": "remove_master_whitelist",
+      "decorator": "master_whitelist_sv.on_prefix(REMOVE_COMMANDS, block=True)"
+    },
+    {
+      "file": "TodayWaifu/master_whitelist_cmd.py",
+      "function": "list_master_whitelist",
+      "decorator": "master_whitelist_view_sv.on_fullmatch(LIST_COMMANDS, block=True)"
     },
     {
       "file": "TodayWaifu/pgr.py",

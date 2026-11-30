@@ -138,7 +138,7 @@ async def add_role_favor(user_id: str, bot_id: str, role_name: str, delta: int) 
 
 
 async def reward_daily_favor(user_id: str, bot_id: str, role_name: str) -> int:
-    """每日抽取发放好感度；返回新增值。"""
+    """每日抽取发放好感度；返回调整后的当前好感度（不是本次增量）。"""
     if not role_name:
         return 0
     return await add_role_favor(user_id, bot_id, role_name, daily_favor_gain())

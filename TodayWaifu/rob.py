@@ -369,8 +369,11 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
 
     # 好感度惩罚在锁外写入：它与归属转移不要求原子（漏记一次只会让该角色以后更好抢），
     # 但留在临界区里会把这笔数据库写入摊到同群所有命令的等待时间上。
+    # penalty_note 要拼进出图文案：抢夺只扣好感、不发每日奖励（那项只属于今日老婆）。
+    penalty_note = ''
     if penalty_role_name and penalty_loss:
-        await penalize_rob(robber_id, ev.bot_id, penalty_role_name, penalty_loss)
+        favor_after = await penalize_rob(robber_id, ev.bot_id, penalty_role_name, penalty_loss)
+        penalty_note = f'「{penalty_role_name}」对你的好感度 -{penalty_loss}（当前 {favor_after}）'
 
     if refusal is not None:
         # 锁内校验失败（目标已被抢走/已锁定等）时退回预扣的积分，避免白扣。
@@ -379,10 +382,10 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
         await _safe_send(bot, refusal)
         return rolled
     if rob_failed:
-        await _safe_send(
-            bot,
-            _build_rob_failed_text(title, kind, failed_role_name, failed_defense, effective_rate),
-        )
+        text = _build_rob_failed_text(title, kind, failed_role_name, failed_defense, effective_rate)
+        if penalty_note:
+            text = f'{text}\n{penalty_note}'
+        await _safe_send(bot, text)
         return rolled
 
     # 展示被抢走的原始图片：记录已在锁内完成转移，此处只读取，不再改动状态
@@ -390,11 +393,14 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
         await _safe_send(bot, f'这次没抢到{title}，下次再试试吧~')
         return rolled
     role = stolen_record.to_role()
+    success_text = _build_rob_success_text(role, target_user_id, kind)
+    if penalty_note:
+        success_text = f'{success_text}\n{penalty_note}'
     await _send_rob_result_image(
         bot,
         role,
         stolen_record.image,
-        _build_rob_success_text(role, target_user_id, kind),
+        success_text,
         robber_id,
         ev.group_id is not None,
         kind,

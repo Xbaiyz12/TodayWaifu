@@ -311,6 +311,14 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
         '今日正太的文字说明模板',
         '你今天的正太来啦！',
     ),
+    '_DividerMasterWhitelist': GsDivider('主人权限白名单', ''),
+    'DailyWifeMasterWhitelist': GsListStrConfig(
+        '主人权限白名单 QQ',
+        '填写 QQ 号或 openid 列表；名单内的用户在本插件内享有与主人相同的权限：'
+        '指定角色免费、抢老婆不受每日次数限制、可使用 Debug 预览。'
+        '只影响今日老婆插件，不改变 GsCore 全局主人名单。',
+        [],
+    ),
     '_DividerRob': GsDivider('抢夺设置', ''),
     'DailyWifeRobProtectedUsers': GsListStrConfig(
         '抢老婆/抢老公保护 QQ',

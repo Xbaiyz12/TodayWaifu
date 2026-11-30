@@ -100,6 +100,8 @@ def _load_review() -> types.ModuleType:
         logger=_FakeLogger(),
         _cfg=lambda key: STATE.cfg.get(key, ''),
         _cfg_bool=lambda key, default=False: STATE.cfg.get(key, default),
+        # 插件白名单会让上传者免审，这里默认不命中，保持原有「非主人走审核」的用例语义
+        _is_master=lambda ev: STATE.cfg.get('__is_master__', False),
         review_sv=_FakeSV('审核'),
         review_admin_sv=_FakeSV('审核设置'),
         review_view_sv=_FakeSV('审核查询'),

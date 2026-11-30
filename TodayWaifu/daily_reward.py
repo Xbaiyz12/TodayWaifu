@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from .favor import reward_daily_favor
+from .favor import daily_favor_gain, reward_daily_favor
 from .points import _add_points, daily_points, economy_enabled
 from .shared import (
     LOG_PREFIX,
@@ -63,7 +63,8 @@ async def _grant_daily_reward(ev: Event, kind: str, role_name: str) -> tuple[int
             logger.warning(f'{LOG_PREFIX} 好感度发放失败 user={ev.user_id} role={role_name}: {exc!r}')
 
     logger.info(
-        f'{LOG_PREFIX} 用户 {ev.user_id} 今日首次 {kind} 发放积分 {points}、好感度 {favor}'
+        f'{LOG_PREFIX} 用户 {ev.user_id} 今日首次 {kind} 发放积分 {points}，'
+        f'好感度 +{daily_favor_gain() if favor else 0}（当前 {favor}）'
     )
     return points, favor
 
@@ -79,11 +80,17 @@ async def _clear_reward_marker(ev: Event, key: str) -> None:
 
 
 async def _daily_reward_text(ev: Event, kind: str, role_name: str) -> str:
-    """发放并返回可追加到结果文案的提示行；未发放时返回空串。"""
+    """发放并返回可追加到结果文案的提示行；未发放时返回空串。
+
+    好感度要点明是「当前值」：`reward_daily_favor` 返回的是调整后的当前好感度，
+    不是本次增量。旧文案写成「好感度 +90」，读起来像一次加 90，与配置的每日
+    10 点不符，因此改为「好感度 +增量（当前 N）」。
+    """
     points, favor = await _grant_daily_reward(ev, kind, role_name)
     if not points and not favor:
         return ''
     parts = [f'积分 +{points}']
     if favor:
-        parts.append(f'好感度 +{favor}')
+        gain = daily_favor_gain()
+        parts.append(f'好感度 +{gain}（当前 {favor}）')
     return '今日首次领取：' + '、'.join(parts)

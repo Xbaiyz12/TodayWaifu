@@ -508,5 +508,34 @@
         "need_admin": false
       }
     ]
+  },
+  "主人权限白名单": {
+    "desc": "给指定用户开启与主人相同的权限：指定角色免费、抢老婆不受每日次数限制、可用 Debug 预览。名单只作用于今日老婆插件，不改变 GsCore 全局主人名单；也可在控制台「主人权限白名单 QQ」里维护",
+    "data": [
+      {
+        "name": "添加主人白名单",
+        "desc": "把用户加入白名单；支持 @对方，也可直接填 QQ 号或 openid，一次可填多个（空格/逗号分隔）。仅 GsCore 主人可操作",
+        "eg": "添加主人白名单 @对方",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "移除主人白名单",
+        "desc": "把用户移出白名单；支持 @对方或直接填 QQ 号。仅 GsCore 主人可操作",
+        "eg": "移除主人白名单 123456789",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": true
+      },
+      {
+        "name": "查看主人白名单",
+        "desc": "列出当前白名单里的所有账号",
+        "eg": "查看主人白名单",
+        "need_ck": false,
+        "need_sk": false,
+        "need_admin": false
+      }
+    ]
   }
 }

@@ -114,6 +114,26 @@ class RobRetryRefundTests(unittest.TestCase):
         self.assertLess(source.index('rolled = False'), lock_at)
         self.assertGreater(source.index('rolled = True'), lock_at)
 
+    def test_rob_never_grants_the_daily_reward(self) -> None:
+        """每日积分/好感只属于「今日老婆」系列，抢夺既不发也不显示那行文案。
+
+        抢夺反而是**扣**角色对抢夺者的好感度，若复用每日奖励文案，用户会看到
+        「抢老婆却加好感」的矛盾提示。
+        """
+        whole = ROB_PATH.read_text(encoding='utf-8-sig')
+        self.assertNotIn('_daily_reward_text', whole)
+        self.assertNotIn('_grant_daily_reward', whole)
+        self.assertNotIn('首次领取', whole)
+
+    def test_rob_reports_favor_penalty_with_current_value(self) -> None:
+        """扣除必须写明扣了多少与该角色当前的当前好感度，不能只扣不说。"""
+        source = _function_source('_rob_daily_attempt')
+        self.assertIn('penalty_note = f', source)
+        self.assertIn('好感度 -{penalty_loss}', source)
+        self.assertIn('当前 {favor_after}', source)
+        # 成功与失败两条路径都要带上这句
+        self.assertGreaterEqual(source.count('penalty_note'), 4)
+
 
 if __name__ == '__main__':
     unittest.main()

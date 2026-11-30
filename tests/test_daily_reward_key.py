@@ -49,5 +49,37 @@ class RewardKeyTests(unittest.TestCase):
         self.assertNotEqual(self._key('10001', 'wife'), self._key('10002', 'wife'))
 
 
+class RewardTextTests(unittest.IsolatedAsyncioTestCase):
+    """文案语义：好感度那项是「本次增量 + 当前值」，不是把当前值当增量。"""
+
+    async def _text(self, granted: tuple[int, int], gain: int) -> str:
+        async def _grant(ev: object, kind: str, role_name: str) -> tuple[int, int]:
+            return granted
+
+        namespace: dict[str, object] = {
+            'Event': object,
+            '_grant_daily_reward': _grant,
+            'daily_favor_gain': lambda: gain,
+        }
+        fn = _extract('_daily_reward_text', namespace)
+        return await fn(object(), 'wife', '今汐')
+
+    async def test_favor_shows_gain_and_current_value(self) -> None:
+        # 90 是累计后的当前好感度，增量是配置的 10；文案必须把两者分开
+        text = await self._text((20, 90), 10)
+        self.assertIn('积分 +20', text)
+        self.assertIn('好感度 +10', text)
+        self.assertIn('当前 90', text)
+        self.assertNotIn('好感度 +90', text)
+
+    async def test_no_favor_line_without_role_name(self) -> None:
+        text = await self._text((20, 0), 10)
+        self.assertIn('积分 +20', text)
+        self.assertNotIn('好感度', text)
+
+    async def test_nothing_granted_yields_empty_text(self) -> None:
+        self.assertEqual(await self._text((0, 0), 10), '')
+
+
 if __name__ == '__main__':
     unittest.main()

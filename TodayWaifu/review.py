@@ -41,6 +41,7 @@ from .shared import (
     logger,
     _cfg_bool,
     review_sv,
+    _is_master,
     _safe_send,
     review_view_sv,
     review_admin_sv,
@@ -186,15 +187,17 @@ def _pm(ev: Event) -> int:
 
 
 def _uploader_exempt(ev: Event) -> bool:
-    """主人/超管自己上传时免审核。
+    """主人/超管/主人白名单用户自己上传时免审核。
 
     ``user_pm`` 由 core 按配置里的 masters/superusers 判定（0=主人、1=超管），
     群聊与私聊都会先过一遍这个判定，不是适配器自报，可以放心作为放行依据。
+    但 core 不认识本插件的主人白名单，只查 user_pm 会把这些用户漏进审核队列，
+    与「白名单与主人同权限」的承诺不符，故再并上 `_is_master`。
     审核的目的是拦住陌生用户的图，让管理员审自己传的图没有收益，只会逼他每次
     都走一遍「发通知 → 引用回复」；免审也顺带让「尚未设置审核目标」不再挡住
     管理员补图。
     """
-    return _pm(ev) <= 1
+    return _pm(ev) <= 1 or _is_master(ev)
 
 
 def _read_queue() -> dict:

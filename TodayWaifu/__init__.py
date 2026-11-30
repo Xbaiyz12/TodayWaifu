@@ -38,6 +38,7 @@ from . import loli  # 萝莉 / 下载
 from . import shota  # 今日正太（远程图库）
 from . import custom_role  # 自定义老婆
 from . import review  # 上传审核队列与审核指令
+from . import master_whitelist_cmd  # 主人权限白名单指令
 from . import status  # core状态统计
 from . import points  # 积分（插件自建存储）
 from . import favor  # 好感度（插件自建存储）

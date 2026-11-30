@@ -236,6 +236,7 @@ from .kind_metadata import (
 from .role_map_store import loads_role_map, write_role_map, migrate_legacy_text_map
 from .circuit_breaker import CircuitBreaker
 from .daily_repository import ContextKey, ContextRegistry
+from .master_whitelist import whitelist_ids
 from ..daily_wife_config import DailyWifeConfig
 
 help_sv = SV('今日老婆-帮助', priority=0)
@@ -253,6 +254,12 @@ image_upload_sv = SV('今日老婆-图片上传', priority=2)
 # 设置审核人/审核群是全局策略，收到超管层
 review_admin_sv = SV('今日老婆-审核设置', pm=1, priority=2)
 review_view_sv = SV('今日老婆-审核查询', priority=2)
+# 白名单增删改的是权限来源本身，因此不挂 pm=0：core 对权限不足是静默跳过，
+# 挂在 pm=0 上时非主人发了也只会像机器人没反应。这里放开 SV、由处理器内的
+# _is_gs_master 判定并给出明确提示，判定强度不变但用户能看到原因。
+master_whitelist_sv = SV('今日老婆-主人白名单设置', priority=2)
+# 查看单独放行：权限不足在 core 里是静默跳过，跟着设置走会像机器人没反应
+master_whitelist_view_sv = SV('今日老婆-主人白名单查询', priority=2)
 specify_wife_sv = SV('今日老婆-指定老婆', pm=1, priority=2)
 wife_list_sv = SV('今日老婆-老婆列表', priority=3)
 husband_list_sv = SV('今日老婆-老公列表', priority=3)
@@ -380,6 +387,7 @@ __all__ = [
     '_is_male_role',
     'get_role_quote',
     '_is_master',
+    '_is_gs_master',
     '_is_secondhand_wife',
     '_is_untouchable_wife',
     '_is_valid_image_ref',
@@ -489,6 +497,8 @@ __all__ = [
     'marry_member_sv',
     'pgr_wife_sv',
     'review_admin_sv',
+    'master_whitelist_sv',
+    'master_whitelist_view_sv',
     'review_sv',
     'review_view_sv',
     'rob_sv',
@@ -505,15 +515,34 @@ _CACHE_MAINTENANCE_TASK: asyncio.Task[None] | None = None
 _PREFETCH_TASK: asyncio.Task[None] | None = None
 
 
-def _is_master(ev: Event) -> bool:
+def _is_gs_master(ev: Event) -> bool:
+    """是否 GsCore 全局主人（不含本插件白名单）。
+
+    白名单改动的授权只能用这个判定：白名单用户已享主人权限，若允许他们再加人，
+    名单会自我扩散。与 `_is_master` 分开正是为了让这两件事互不污染。
+    """
     masters = core_config.get_config('masters')
     if not isinstance(masters, list):
         return False
     return str(ev.user_id) in {str(master) for master in masters}
 
 
+def _is_master(ev: Event) -> bool:
+    """是否为「主人级」用户：GsCore 全局主人，或本插件配置的主人权限白名单。
+
+    白名单只作用于今日老婆插件，因此不能去改 core_config 的 masters：
+    那会扩散到其它插件的鉴权。这里统一在入口处并集，使抢老婆、Debug、指定免费
+    等所有既有判定自动继承同一套语义。
+    """
+    masters = core_config.get_config('masters')
+    user_id = str(ev.user_id)
+    if isinstance(masters, list) and user_id in {str(master) for master in masters}:
+        return True
+    return user_id in whitelist_ids()
+
+
 def _is_specify_free(ev: Event) -> bool:
-    """指定角色免费判定：自建白名单移除后只认主人，其余用户按配置扣积分。"""
+    """指定角色免费判定：主人与白名单用户免费，其余用户按配置扣积分。"""
     return _is_master(ev)
 
 
