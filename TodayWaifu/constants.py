@@ -197,7 +197,7 @@ CUSTOM_ROLE_ID_START = 900001
 
 # 上传图片的大小上限，与 MAX_IMAGE_RESPONSE_BYTES 保持一致：
 # 用户上传与插件下载走同一条存储链路，容量假设必须相同。
-UPLOAD_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+UPLOAD_IMAGE_MAX_BYTES = 32 * 1024 * 1024
 
 
 # 删除确认的有效期。窗口内可撤销误操作，超时即失效以避免待删状态长期驻留内存。

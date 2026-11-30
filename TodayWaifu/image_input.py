@@ -70,18 +70,21 @@ _IMAGE_FORMAT_SUFFIXES = {
 }
 
 
-def detect_image_suffix(data: bytes, source: str) -> str:
+def detect_image_suffix(data: bytes, source: str, max_pixels: int = MAX_IMAGE_PIXELS) -> str:
     """Validate actual image contents; a source filename is never proof of type.
 
     校验包含两步：`verify()` 只检查文件结构的完整性（对 JPEG 并不解码像素，
     且会消耗 PNG 的流），因此必须重新打开并逐帧 `load()` 才能真正触发解码，
     否则「结构合法但像素损坏」的文件会被误判为可用。任一环节失败、格式不在
     白名单内、或解码过程中的累计像素越界，均返回空串表示拒绝。
+
+    `max_pixels` 让调用方按场景放宽上限；上传路径另有一套更宽的口径
+    （见 UPLOAD_MAX_PIXELS），下载路径仍按默认的 MAX_IMAGE_PIXELS 收紧。
     """
     try:
         with Image.open(BytesIO(data)) as image:
             suffix = _IMAGE_FORMAT_SUFFIXES.get(image.format or '', '')
-            if not suffix or image.width * image.height > MAX_IMAGE_PIXELS:
+            if not suffix or image.width * image.height > max_pixels:
                 return ''
             image.verify()
         # verify() alone does not decode JPEG pixels (and consumes PNG streams).
@@ -91,7 +94,7 @@ def detect_image_suffix(data: bytes, source: str) -> str:
                 image.seek(frame)
                 pixels += image.width * image.height
                 # 累计像素而非单帧像素：多帧累加才反映真实的解码工作量。
-                if pixels > MAX_IMAGE_PIXELS:
+                if pixels > max_pixels:
                     return ''
                 image.load()
                 try:
