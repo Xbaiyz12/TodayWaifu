@@ -95,6 +95,7 @@ from .gallery import (
     _parse_role_candidates,
     _load_pgr_wife_candidates,
     _fetch_gallery_payload_sync,
+    _load_pgr_wife_candidates_detail,
     _fetch_gallery_payload_from_url_sync,
 )
 from .members import (
@@ -398,6 +399,7 @@ __all__ = [
     '_load_role_map',
     '_load_pgr_local_candidates',
     '_load_pgr_wife_candidates',
+    '_load_pgr_wife_candidates_detail',
     '_pgr_wife_root',
     '_load_wife_data',
     '_loli_image_root',
