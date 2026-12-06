@@ -92,6 +92,15 @@ def _parse_pgr_gallery_candidates(payload: GalleryPayload) -> tuple[RoleCandidat
     return tuple(sorted(candidates, key=lambda role: role.name))
 
 
+class GalleryReason(RuntimeError):
+    """消息正文可直接展示给用户。
+
+    图库失败的文案来源分两类：401/403/429 经 `_auth_error_reason` 转成中文可操作提示，
+    适合原样给用户；DNS 失败、连接被拒这类 `URLError` 带的是英文 errno，只能进日志。
+    用异常类型区分来源，而不是靠 "isinstance(exc, RuntimeError)" 猜文案质量。
+    """
+
+
 async def _load_pgr_wife_candidates() -> tuple[RoleCandidate, ...]:
     candidates, _ = await _load_pgr_wife_candidates_detail()
     return candidates
@@ -117,19 +126,27 @@ async def _load_pgr_wife_candidates_detail() -> tuple[tuple[RoleCandidate, ...],
                 payload = await run_blocking(_fetch_gallery_payload_from_url_sync, api_url)
                 candidates = _parse_pgr_gallery_candidates(payload)
                 if not candidates:
-                    raise RuntimeError('战双远程图库没有可用角色。')
+                    # 图库正常响应但没有角色：走返回值而不是异常，让调用方按「空候选」
+                    # 给出含上传路径的引导，别把这句话当成接口故障。
+                    return ()
                 return candidates
 
-            return await _PGR_CANDIDATE_CACHE.get(api_url, load_remote), None
+            remote = await _PGR_CANDIDATE_CACHE.get(api_url, load_remote)
+            if remote:
+                return remote, None
+            local = await run_blocking(_load_pgr_local_candidates)
+            if local:
+                return local, None
+            return (), '战双远程图库里还没有角色；可以给图库补角色，或把图片放成本地角色文件夹后重试。'
         except (RuntimeError, OSError, TimeoutError) as exc:
             logger.warning(f'{LOG_PREFIX} 读取战双远程图库失败，回退本地图库: {exc}')
             local = await run_blocking(_load_pgr_local_candidates)
             if local:
                 return local, None
-            # RuntimeError 携带的是图库接口的可操作提示（令牌缺失或失效、IP 封禁、限流），
-            # 原样上报；其余 I/O 异常没有可操作信息，退化为通用文案。
-            reason = str(exc).strip() if isinstance(exc, RuntimeError) else ''
-            return (), reason or '读取战双图库失败。'
+            # 只有 GalleryReason 的正文是为用户写的；其余异常（URLError 的 errno、
+            # 超时细节）保留在日志里，对外退化成通用文案。
+            reason = str(exc).strip() if isinstance(exc, GalleryReason) else ''
+            return (), reason or '读取战双图库失败，请稍后重试。'
     return await run_blocking(_load_pgr_local_candidates), None
 
 
@@ -266,7 +283,7 @@ def _fetch_gallery_payload_sync() -> GalleryPayload:
         body = _http_get_with_retry(api_url, timeout=GALLERY_HTTP_TIMEOUT_SECONDS)
     except HTTPError as exc:
         if exc.code in {401, 403, 429}:
-            raise RuntimeError(_auth_error_reason(exc, what='请求图库接口')) from exc
+            raise GalleryReason(_auth_error_reason(exc, what='请求图库接口')) from exc
         raise RuntimeError(f'请求图库接口失败，HTTP {exc.code}。') from exc
     except URLError as exc:
         raise RuntimeError(f'请求图库接口失败：{exc.reason}') from exc
@@ -293,7 +310,7 @@ def _fetch_gallery_payload_from_url_sync(url: str) -> GalleryPayload:
         body = _http_get_with_retry(url, timeout=GALLERY_HTTP_TIMEOUT_SECONDS)
     except HTTPError as exc:
         if exc.code in {401, 403, 429}:
-            raise RuntimeError(_auth_error_reason(exc, what='请求图库接口')) from exc
+            raise GalleryReason(_auth_error_reason(exc, what='请求图库接口')) from exc
         raise RuntimeError(f'请求图库接口失败，HTTP {exc.code}。') from exc
     except URLError as exc:
         raise RuntimeError(f'请求图库接口失败：{exc.reason}') from exc
@@ -390,7 +407,7 @@ def _download_image_sync(url: str) -> bytes:
         return _http_get_with_retry(url, timeout=IMAGE_HTTP_TIMEOUT_SECONDS, max_bytes=MAX_IMAGE_RESPONSE_BYTES)
     except HTTPError as exc:
         if exc.code in {401, 403, 429}:
-            raise RuntimeError(_auth_error_reason(exc, what='下载图片')) from exc
+            raise GalleryReason(_auth_error_reason(exc, what='下载图片')) from exc
         raise RuntimeError(f'下载图片失败，HTTP {exc.code}。') from exc
     except URLError as exc:
         raise RuntimeError(f'下载图片失败：{exc.reason}') from exc

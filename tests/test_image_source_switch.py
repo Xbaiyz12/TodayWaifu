@@ -24,6 +24,15 @@ from collections.abc import Callable, Awaitable
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / 'TodayWaifu'
 
+
+class GalleryReason(RuntimeError):
+    """与 gallery.py 中同名类语义一致：正文可直接展示给用户。
+
+    `_extract_function` 只抽单个函数，类不会跟着进来，故在此复刻一份供注入。
+    它必须是 RuntimeError 子类，否则被测函数里的 `except (RuntimeError, ...)` 抓不到。
+    """
+
+
 # 功能名 -> 配置键。loli 的 role_mode 是 wife，因此必须按功能名而非 role_mode 映射
 EXPECTED_KEYS = {
     'wife': 'DailyWifeImageSource',
@@ -204,9 +213,9 @@ class PgrBehaviourTests(unittest.TestCase):
         # 调用次序，用于证明 local 模式未发起任何远程请求（而非仅「最终结果相同」）。
         def fake_fetch(url: str) -> dict[str, object]:
             recorder.append(url)
-            raise RuntimeError(
-                '请求图库接口失败(403)：图库拒绝了本次请求，通常是「图库访问令牌」缺失'
-            )
+            # 用 GalleryReason 而非裸 RuntimeError：只有这类异常的正文明为「给用户看」，
+            # 裸 RuntimeError 会被当成底层故障，对外退化成通用文案。
+            raise GalleryReason('请求图库接口失败(403)：图库拒绝了本次请求，通常是「图库访问令牌」缺失')
 
         def fake_local() -> tuple[str, ...]:
             recorder.append('local')
@@ -232,6 +241,8 @@ class PgrBehaviourTests(unittest.TestCase):
                 '_parse_pgr_gallery_candidates': lambda payload: (),
                 '_PGR_CANDIDATE_CACHE': _FakeCache(),
                 '_load_pgr_local_candidates': fake_local,
+                # 被审查函数用它区分「可展示原因」与「只进日志的底层异常」
+                'GalleryReason': GalleryReason,
             },
         )
 
@@ -258,6 +269,27 @@ class PgrBehaviourTests(unittest.TestCase):
         self.assertEqual(candidates, ())
         self.assertIsNotNone(error)
         self.assertIn('图库访问令牌', error)
+
+    def test_raw_network_error_never_reaches_the_user(self) -> None:
+        """DNS 失败/连接被拒带的是英文 errno，只能进日志，不能原样发进群。
+
+        这类故障比 403 更常见；若按「是 RuntimeError 就透传」处理，用户收到的第一条
+        战双报错会是 `[Errno 11001] getaddrinfo failed`。
+        """
+        recorder: list[str] = []
+
+        def raw_errno_fetch(url: str) -> dict[str, object]:
+            recorder.append(url)
+            # 刻意用裸 RuntimeError（模拟 URLError 被包装后的形态），不带 GalleryReason
+            raise RuntimeError('请求图库接口失败：[Errno 11001] getaddrinfo failed')
+
+        loader = self._load_pgr('gallery', recorder, local_images=())
+        loader.__globals__['_fetch_gallery_payload_from_url_sync'] = raw_errno_fetch
+        candidates, error = asyncio.run(_resolve(loader()))
+        self.assertEqual(candidates, ())
+        self.assertNotIn('Errno', error or '', '底层 errno 不得出现在用户可见文案里')
+        self.assertNotIn('getaddrinfo', error or '')
+        self.assertTrue(error, '仍要给出可读的通用失败提示')
 
 
 class NteBehaviourTests(unittest.TestCase):

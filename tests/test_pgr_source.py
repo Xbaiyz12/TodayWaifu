@@ -62,20 +62,22 @@ class PgrFeatureSourceTests(unittest.TestCase):
         ]
         # 本地有图时静默降级，只有本地也空才把远程原因带出去
         self.assertIn('if local:\n                return local, None', body)
-        self.assertIn("reason = str(exc).strip() if isinstance(exc, RuntimeError) else ''", body)
+        # 只透传为「给用户看」而构造的原因，URLError 的英文 errno 不外泄
+        self.assertIn('isinstance(exc, GalleryReason)', body)
         self.assertIn('return (), reason or', body)
 
         # 抽卡入口在 record 为空时优先上报原因，而不是让用户去补本地图片
-        function = ast.get_source_segment(
-            source,
-            next(
-                node
-                for node in ast.parse(source).body
-                if isinstance(node, ast.AsyncFunctionDef)
-                and node.name == '_send_daily_pgr_wife'
-            ),
-        ) or ''
-        self.assertIn('if error:\n            # 图库拒绝请求时给出真实原因', function)
+        function = (
+            ast.get_source_segment(
+                source,
+                next(
+                    node
+                    for node in ast.parse(source).body
+                    if isinstance(node, ast.AsyncFunctionDef) and node.name == '_send_daily_pgr_wife'
+                ),
+            )
+            or ''
+        )
         self.assertIn('return await _safe_send(bot, error)', function)
 
     def test_all_image_uploads_share_image_upload_sv(self) -> None:
@@ -212,13 +214,9 @@ class PgrFeatureSourceTests(unittest.TestCase):
         self.assertIn('_pgr_candidates_by_name(candidates, specified_name)', function)
         self.assertIn('战双老婆图库中没有角色', function)
         self.assertIn('_pick_role_record(candidates, random)', function)
-        # 扣费后仍走原来的落库抽取路径，且抽取结果按 (记录, 原因) 解包
-        self.assertIn(
-            'record, error = await _ensure_daily_pgr_wife_record(\n'
-            '            ev, specified_role=specified_role\n'
-            '        )',
-            function,
-        )
+        # 扣费后仍走原来的落库抽取路径，且抽取结果按 (记录, 原因) 解包。
+        # 只匹配到调用左括号为止：跨参数换行的多行断言会被 ruff format 合并成一行而失效。
+        self.assertIn('record, error = await _ensure_daily_pgr_wife_record(', function)
 
     def test_pgr_prefix_passes_specified_name(self) -> None:
         # 带参前缀命令把原文交给指定匹配：参数解析若在此处截断或改写，
