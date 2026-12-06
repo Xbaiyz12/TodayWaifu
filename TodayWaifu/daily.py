@@ -883,6 +883,12 @@ async def daily_wife_prefix(bot: Bot, ev: Event) -> list[str] | None:
     if specified_name == '列表':
         # 「今日老婆 列表」与「老婆列表」等价：群维度记录，同样与默认游戏无关
         return await _send_wife_list(bot, ev)
+    if specified_name == '离婚':
+        # 「今日老婆离婚」也是离婚命令词，但本 prefix 的 priority 比 divorce_sv 小，
+        # core 先命中这里、block=True 又中断后续，故在此转发，否则「离婚」会被当角色名。
+        from .divorce import divorce_wife
+
+        return await divorce_wife(bot, ev)
     await _send_default_daily_wife(bot, ev, specified_name)
 
 
@@ -1210,6 +1216,11 @@ async def daily_husband_prefix(bot: Bot, ev: Event) -> None:
     specified_name = str(ev.text or '').strip()
     if specified_name == '列表':
         return await _send_wife_list(bot, ev, mode='husband')
+    if specified_name == '离婚':
+        # 同 daily_wife_prefix：本 prefix 会先于 divorce_sv 命中「今日老公离婚」并中断后续
+        from .divorce import divorce_husband
+
+        return await divorce_husband(bot, ev)
     await _send_daily_wife(bot, ev, mode='husband', specified_name=specified_name)
 
 
