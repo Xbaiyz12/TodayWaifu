@@ -337,45 +337,101 @@ def _delete_custom_role(role_id: str, target: str = 'wife') -> int:
     return image_count
 
 
-def _resolve_custom_image_for_delete(
+def _all_custom_roles(target: str = 'wife') -> list[tuple[str, str]]:
+    """列出该作品下全部 (角色ID, 角色名)，用于按图片ID反查角色。
+
+    目录里存在但对照表缺失的 ID 也要列出（名字退化为 ID）：用户手工清理过 JSON 时，
+    这些角色的图片否则会变成永远删不掉的孤儿——按角色名找不到，按 ID 又只在目录里。
+    """
+    map_path = _custom_upload_role_map_path(target)
+    role_map = _load_role_map(map_path) if map_path.is_file() else {}
+    items = [(str(role_id), str(name)) for role_id, name in role_map.items()]
+    known = {role_id for role_id, _ in items}
+    pile_root = _custom_upload_role_pile_root(target)
+    if pile_root.is_dir():
+        for path in sorted(pile_root.iterdir(), key=lambda item: item.name.lower()):
+            if path.is_dir() and path.name not in known:
+                items.append((path.name, path.name))
+    return items
+
+
+def _resolve_custom_images_for_delete(
     role_name: str,
-    hash_id: str,
+    hash_ids: list[str],
     target: str = 'wife',
-) -> tuple[str, str, Path | None, str | None]:
+) -> tuple[str, str, dict[str, Path], str | None]:
+    """定位「角色名 + 一个或多个图片ID」对应的待删文件。
+
+    返回 `(角色ID, 角色名, {图片ID: 路径}, 错误文案)`；未找到的 ID 不在字典里，
+    由调用方逐张汇报。角色名对不上时按 ID 反查该作品的全部角色，只有全部 ID 落在
+    同一个角色上才继续——用户从列表里复制时常把角色名写错或整段粘连。
+    """
+    title = custom_role_target(target).title
     role_name = _clean_upload_role_name(role_name, strip_wife_suffix=True)
-    hash_id = str(hash_id or '').strip().lower()
-    if not role_name:
-        return '', '', None, f'请输入角色名，例如：{custom_role_target(target).title}删除图片达妮娅 abcd1234'
     # 严格限定为 8 位十六进制：该值随后仅用作字典键，此处收紧格式可避免任意字符串
     # 进入查找流程，也顺带拦截路径样式输入。
-    if not re.fullmatch(r'[0-9a-f]{8}', hash_id):
-        return '', role_name, None, '图片ID格式错误，请使用列表里显示的 8 位 ID。'
+    invalid = [item for item in hash_ids if not re.fullmatch(r'[0-9a-f]{8}', item)]
+    if invalid:
+        return '', role_name, {}, f'图片ID格式错误：{", ".join(invalid)}，请使用列表里显示的 8 位 ID。'
+    if not hash_ids:
+        if not role_name:
+            return '', '', {}, f'请给出角色名与图片ID，例如：删除{title}图片 达妮娅 abcd1234'
+        return '', role_name, {}, f'请附上要删除的图片ID（8 位），例如：删除{title}图片 {role_name} abcd1234'
 
-    role_ids = _custom_role_ids_for_name(role_name, target)
-    if not role_ids:
-        return '', role_name, None, f'未找到自定义{custom_role_target(target).title}【{role_name}】。'
+    role_ids = _custom_role_ids_for_name(role_name, target) if role_name else ()
+    if role_ids:
+        role_id = role_ids[0]
+        image_map = _custom_role_image_map(role_id, target)
+        # 路径一律取自磁盘扫描结果，绝不按用户输入拼接：即使校验被绕过，
+        # 也只能删除该角色目录内已存在的文件。
+        return role_id, role_name, {item: image_map[item] for item in hash_ids if item in image_map}, None
 
-    role_id = role_ids[0]
-    image_map = _custom_role_image_map(role_id, target)
-    # 路径一律取自磁盘扫描结果，绝不按用户输入拼接：即使校验被绕过，
-    # 也只能删除该角色目录内已存在的文件。
-    image_path = image_map.get(hash_id)
-    if image_path is None:
-        return role_id, role_name, None, f'【{role_name}】未找到图片ID：{hash_id}'
-    return role_id, role_name, image_path, None
+    # 角色名写错/漏写时按 ID 反查；ID 取自落盘文件名，跨角色命中说明用户把不同角色的
+    # ID 混在一条命令里，必须让他补角色名，否则会「猜」着删掉另一个角色的图
+    matched: dict[str, Path] = {}
+    owner_of: dict[str, tuple[str, str]] = {}
+    for role_id, name in _all_custom_roles(target):
+        image_map = _custom_role_image_map(role_id, target)
+        for item in hash_ids:
+            if item in image_map and item not in owner_of:
+                matched[item] = image_map[item]
+                owner_of[item] = (role_id, name)
+    if not owner_of:
+        prefix = f'未找到自定义{title}【{role_name}】，也' if role_name else ''
+        return '', role_name, {}, f'{prefix}没找到这些图片ID：{", ".join(hash_ids)}'
+    owners = {name for _, name in owner_of.values()}
+    if len(owners) > 1:
+        detail = '；'.join(f'{item} → {name}' for item, (_, name) in owner_of.items())
+        return '', role_name, {}, f'这些图片ID分属不同角色（{detail}），请一次只删同一个角色的图片。'
+    role_id, name = next(iter(owner_of.values()))
+    return role_id, name, matched, None
 
 
-def _parse_delete_custom_image_text(text: str) -> tuple[str, str]:
-    # 从末尾提取 8 位十六进制 ID，其余部分视为角色名：角色名可能含空格，
-    # 而 ID 位置固定，从尾部匹配比按空格切分更稳妥。
+_ID_TEXT_PATTERN = re.compile(r'(?<![0-9a-fA-F])[0-9a-fA-F]{8}(?![0-9a-fA-F])')
+# 角色名与第一个 ID 之间可能夹的分隔符：从合并转发里复制「莱万汀 b7b5dc3f」时常见
+_ID_SEPARATOR_PATTERN = re.compile(r'[\s,，、;；|/]+$')
+
+
+def _parse_delete_custom_image_text(text: str) -> tuple[str, list[str]]:
+    """拆出「角色名 + 若干图片ID」。
+
+    ID 由图片文件名哈希而来，与角色名之间常常没有任何分隔（用户会把列表里的
+    「莱万汀b7b5dc3f」整段复制回来），所以按 8 位十六进制的出现位置切分，而不是按
+    空白切分；一次给多个 ID 也全部取出，免得删三张图要发三条命令。
+    """
     raw = str(text or '').strip()
-    match = re.search(r'([0-9a-fA-F]{8})\s*$', raw)
-    if not match:
+    matches = list(_ID_TEXT_PATTERN.finditer(raw))
+    if not matches:
         # 没有 ID 时整体当作角色名，交由调用方给出格式提示。
-        return _clean_upload_role_name(raw, strip_wife_suffix=True), ''
-    hash_id = match.group(1).lower()
-    role_name = _clean_upload_role_name(raw[: match.start()], strip_wife_suffix=True)
-    return role_name, hash_id
+        return _clean_upload_role_name(raw, strip_wife_suffix=True), []
+    hash_ids: list[str] = []
+    for match in matches:
+        value = match.group(0).lower()
+        # 去重保序：重复写同一个 ID 时只处理一次，否则第二次必然报「未找到」误导用户
+        if value not in hash_ids:
+            hash_ids.append(value)
+    role_text = _ID_SEPARATOR_PATTERN.sub('', raw[: matches[0].start()])
+    return _clean_upload_role_name(role_text, strip_wife_suffix=True), hash_ids
 
 
 def _save_upload_image_ref(role_dir: Path, role_id: str, source: str, index: int) -> Path | None:
@@ -574,6 +630,11 @@ async def _send_custom_wife_image_list(bot: Bot, ev: Event, target: str = 'wife'
         return await _safe_send(bot, f'自定义{mode.title}【{role_name}】的图片文件都读取不到了，请重新上传。')
     if skipped:
         nodes.append(f'（另有 {skipped} 张图片读取失败，已跳过）')
+    # 顺带把删除写法写进合并转发：图多时用户往往只转发这一条，命令拼不出来就只能放弃删除
+    nodes.append(
+        f'删除其中几张：{mode.delete_image_words[0]} {role_name} 图片ID'
+        f'（可一次写多个，用空格或逗号隔开）'
+    )
     await _safe_send(bot, MessageSegment.node(nodes))
 
 
@@ -632,29 +693,48 @@ async def _send_cancel_delete_custom_wife_role(bot: Bot, ev: Event, target: str 
 
 async def _send_delete_custom_wife_image(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
     mode = custom_role_target(target)
-    role_name, hash_id = _parse_delete_custom_image_text(ev.text)
-    role_id, role_name, image_path, error = await run_blocking(
-        _resolve_custom_image_for_delete,
+    role_name, hash_ids = _parse_delete_custom_image_text(ev.text)
+    role_id, role_name, image_map, error = await run_blocking(
+        _resolve_custom_images_for_delete,
         role_name,
-        hash_id,
+        hash_ids,
         mode.key,
     )
     if error:
         return await _safe_send(bot, error)
-    if image_path is None:
-        return await _safe_send(bot, f'【{role_name}】未找到图片ID：{hash_id}')
 
-    try:
-        await run_blocking(image_path.unlink)
-    except OSError as exc:
-        # 文件可能已被其它进程删除或权限不足；此处降级为提示而不抛出，
-        # 因为对照表未受影响，角色仍可用。
-        logger.warning(f'{LOG_PREFIX} 删除自定义角色图片失败: {image_path} -> {exc}')
-        return await _safe_send(bot, f'【{role_name}】图片删除失败：{hash_id}')
+    # 逐张独立处理：一批里某张被占用/已不存在，不该让其余几张白删
+    deleted: list[str] = []
+    missing: list[str] = []
+    failed: list[str] = []
+    for hash_id in hash_ids:
+        image_path = image_map.get(hash_id)
+        if image_path is None:
+            missing.append(hash_id)
+            continue
+        try:
+            await run_blocking(image_path.unlink)
+        except OSError as exc:
+            # 文件可能已被其它进程删除或权限不足；此处降级为提示而不抛出，
+            # 因为对照表未受影响，角色仍可用。
+            logger.warning(f'{LOG_PREFIX} 删除自定义角色图片失败: {image_path} -> {exc}')
+            failed.append(hash_id)
+            continue
+        deleted.append(hash_id)
 
-    # 图片集合已变化，失效候选缓存后下次抽卡才会读到新的图库。
-    _invalidate_candidate_cache()
-    await _safe_send(bot, f'已删除【{role_name}】{mode.title}图片：{hash_id}')
+    if deleted:
+        # 图片集合已变化，失效候选缓存后下次抽卡才会读到新的图库。
+        _invalidate_candidate_cache()
+    lines: list[str] = []
+    if deleted:
+        lines.append(f'已删除【{role_name}】{mode.title}图片 {len(deleted)} 张：{", ".join(deleted)}')
+    if failed:
+        lines.append(f'删除失败（文件被占用或无权限）：{", ".join(failed)}')
+    if missing:
+        lines.append(f'【{role_name}】未找到图片ID：{", ".join(missing)}')
+    if not lines:
+        lines.append(f'没有可删除的图片，请先发「{mode.list_words[0]} {role_name}」确认 8 位图片ID。')
+    await _safe_send(bot, '\n'.join(lines))
 
 
 def _register_custom_role_commands(target: CustomRoleTarget) -> None:
