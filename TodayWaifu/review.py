@@ -45,6 +45,7 @@ from .shared import (
     _safe_send,
     review_view_sv,
     review_admin_sv,
+    _shrink_limit_bytes,
     _image_message_from_path,
 )
 from .executor import run_blocking
@@ -580,7 +581,7 @@ async def send_review_notice(bot: Bot, item: dict) -> str | None:
             continue
         total += 1
         try:
-            message = await _image_message_from_path(image_path)
+            message = await _image_message_from_path(image_path, _shrink_limit_bytes(bot))
         except Exception as exc:
             logger.warning(f'{LOG_PREFIX} 读取待审图片失败 {image_path}: {exc}')
             failed += 1

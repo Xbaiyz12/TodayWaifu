@@ -52,6 +52,7 @@ from .shared import (
     _save_daily_records,
     _http_get_with_retry,
     _send_loli_result_image,
+    _shrink_limit_bytes,
     _image_message_from_path,
 )
 from .executor import run_blocking
@@ -481,7 +482,7 @@ async def _send_loli_image_list(bot: Bot, ev: Event) -> None:
     for hash_id, path in image_map.items():
         # 逐张兜底：扫描到发送之间文件可能被删掉，裸调用会让整条命令无声失败
         try:
-            image_message = await _image_message_from_path(path)
+            image_message = await _image_message_from_path(path, _shrink_limit_bytes(bot))
         except Exception as exc:
             logger.warning(f'{LOG_PREFIX} 读取萝莉图片失败 {path}: {exc}')
             skipped += 1

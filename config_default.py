@@ -240,10 +240,11 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     'DailyWifeImageMaxSizeMB': GsIntConfig(
         '角色图片最大体积(MB)',
         (
-            '发送角色立绘/图库图片前自动压缩的最大体积上限（MB），超出时转为 WebP 压缩至该大小以内；'
-            '设为 0 表示不压缩。适用于 QQ 官方机器人等对图片体积有严格限制的协议端'
+            '发送图片前按通道自动限流：野机（协议端，onebot 等）单张 30MB，官机（QQ 官方机器人'
+            '素材库）单张 10MB。未超限的图片原样发出，不压缩、不缩放；超过才压到上限以内。'
+            '本项用于临时收紧：填非 0 值时取「通道上限」与「本值」中较小的那个；填 0 表示按通道自动'
         ),
-        2,
+        0,
         50,
     ),
     'DailyWifeSendRoleQuote': GsBoolConfig(

@@ -26,10 +26,10 @@ from pathlib import Path
 
 from PIL import Image, features
 
-# 输出最长边上限：4K。旧值 1920 会把 8K 立绘砍到 1/4 边长（像素只剩 1/16），
-# 用户在手机上双指放大、或桌面端全屏看图时一眼就能看出糊；4K 足以覆盖 QQ 客户端与
-# 主流屏幕的完整呈现。下限 640 用于兜底，避免极端阈值下边长被反复折半到不可读。
-MAX_SIDE = 3840
+# 不做边长上限：**只按体积收敛**。能压进阈值就保留原始分辨率（8000px 立绘仍是 8000px），
+# 压不进去才按体积比逐档缩边。此前的 MAX_SIDE=1920/3840 会在体积还富余时先砍分辨率，
+# 用户看到的就是「原图 9.6MB、发出来 200KB」。
+# 下限 640 用于兜底，避免极端阈值下边长被反复折半到不可读。
 MIN_SIDE = 640
 # 质量档从高到低逐个尝试：先用高保真档，不达标才降一档。
 # 旧档 (85, 65, 45) 的问题是一步跨 20 个点——85 差一点达标就直接掉到 65，画质断崖；
@@ -39,6 +39,15 @@ QUALITIES = (90, 85, 80, 72)
 # 估算目标边长时预留的余量：体积与像素数并非严格线性，按等比例估算会略微高估可压缩幅度
 _SIZE_SAFETY = 0.9
 
+# 超过这个像素数（约 16MP，比 4K 一帧还大一倍）就不再拿原尺寸试编码，改为先估边长。
+# 分界依据是耗时：16MP 的一次 WebP 编码在 1 秒出头，试错成本可接受；35MP 的单次编码
+# 要二十秒以上，必须先用预编码标定压缩率，否则「保住像素」会变成「首屏等半分钟」。
+_GUESS_ABOVE_PIXELS = 16_000_000
+
+# 标定用探针边长：1024 长边的一次编码约 50 毫秒，足以反映这张图的纹理与平色比例。
+# 探针比原图小，单位像素开销偏高，故反推出的边长天然偏保守——宁可少留几像素，不超时。
+_PROBE_SIDE = 1024
+
 # 同时进行的压缩数量上限：至少为 1，最多占用一半 CPU 核，避免压缩把全部核占满而饿死 Core
 MAX_CONCURRENT_SHRINKS = max(1, (os.cpu_count() or 2) // 2)
 _SHRINK_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_SHRINKS)
@@ -46,10 +55,10 @@ _SHRINK_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_SHRINKS)
 SHRINK_CACHE_PREFIX = 'shrink_'
 
 # 压缩策略指纹：进缓存键。
-# 只按「内容哈希 + 阈值 + 格式」做键时，调整 MAX_SIDE / 质量档后旧条目仍然命中，
+# 只按「内容哈希 + 阈值 + 格式」做键时，调整质量档或收敛方式后旧条目仍然命中，
 # 等于新策略对已压过的图片完全不生效（用户会看到「参数改了但图还是糊的」）。
-# 把边长上限与质量档编进去，策略一变自动换一套键，旧条目自然失效。
-_POLICY_TAG = f'{MAX_SIDE}-{"_".join(str(q) for q in QUALITIES)}'
+# 把收敛方式与质量档编进去，策略一变自动换一套键，旧条目自然失效。
+_POLICY_TAG = f'v2-volumecap-{"_".join(str(q) for q in QUALITIES)}'
 
 
 def _output_format() -> str:
@@ -94,6 +103,25 @@ def _resized(image: Image.Image, side: int) -> Image.Image:
     return copy
 
 
+def _estimate_side(image: Image.Image, limit: int, fmt: str) -> int:
+    """用 1024 长边的预编码标定「每像素多少字节」，反推能压进阈值的边长。
+
+    不能用原图字节数当依据：无损 PNG 的字节/像素比可以是 WebP 输出的十倍以上
+    （实测 3342×5270 的插画 PNG 10.1MB，WebP 全尺寸只有 813KB），拿它估算会把
+    本来够用的图白白缩小一半。探针编码一次约 50 毫秒，比全尺寸试错快两个数量级。
+    """
+    max_side = max(image.size)
+    probe = _resized(image, _PROBE_SIDE)
+    pixels = probe.size[0] * probe.size[1]
+    data = _encode(probe, fmt, QUALITIES[0])
+    if pixels <= 0 or not data:
+        return max_side
+    bytes_per_pixel = len(data) / pixels
+    target_pixels = limit * _SIZE_SAFETY / bytes_per_pixel
+    scale = math.sqrt(target_pixels / (image.size[0] * image.size[1]))
+    return max(MIN_SIDE, min(max_side, int(max_side * min(scale, 1.0))))
+
+
 def shrink_image_bytes(raw: bytes, limit: int) -> bytes:
     """把图片压到 `limit` 字节以内；无需压缩、动图、解码失败或压不动时原样返回。
 
@@ -113,17 +141,35 @@ def shrink_image_bytes(raw: bytes, limit: int) -> bytes:
         # 解码失败（含 DecompressionBombError）一律原样返回，不影响发送
         return raw
 
-    side = min(MAX_SIDE, max(working.size))
+    # 从原始边长起步：能压进阈值就原分辨率直出，一个像素都不缩。
+    # 但超大图不能直接拿原尺寸试编码——8000×4398 那张实测单次全尺寸 WebP q90 就要
+    # 二十多秒，为了一次试探把首屏拖死。故超过 _GUESS_ABOVE_PIXELS 时先用探针标定
+    # 压缩率、估一条边长再试；小图没有这个顾虑，直接全尺寸上。
+    max_side = max(working.size)
+    if working.size[0] * working.size[1] > _GUESS_ABOVE_PIXELS:
+        side = _estimate_side(working, limit, fmt)
+    else:
+        side = max_side
+    # 估算偏保守时允许放大一次：压完还剩一半以上余量，说明这条边长给低了，按比例涨回去
+    can_grow = side < max_side
+    ladder = QUALITIES[:1]
     while True:
         candidate = _resized(working, side)
         data = b''
-        for quality in QUALITIES:
+        for quality in ladder:
             data = _encode(candidate, fmt, quality)
             if len(data) <= limit:
+                if can_grow and len(data) * 2 < limit:
+                    can_grow = False
+                    bigger = min(max_side, int(side * math.sqrt(limit / len(data) * _SIZE_SAFETY)))
+                    if bigger > side:
+                        side = bigger
+                        continue
                 return data
         if side <= MIN_SIDE:
             return raw
-        # 体积大致与像素数成正比：按最后一次（最低画质）的结果估算下一档边长，
+        ladder = QUALITIES
+        # 体积大致与像素数成正比：按最后一档（最低画质）的结果估算下一档边长，
         # 至少缩小 20%，保证循环快速收敛
         ratio = math.sqrt(limit / len(data) * _SIZE_SAFETY)
         side = max(MIN_SIDE, int(side * min(ratio, 0.8)))

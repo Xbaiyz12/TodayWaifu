@@ -60,10 +60,25 @@ class ImageShrinkTests(unittest.TestCase):
 
         self.assertLessEqual(len(result), LIMIT)
         with Image.open(io.BytesIO(result)) as image:
-            # 格式与边长上限均属对外契约：WebP 决定发送端可接受的类型，3840（4K）上限
-            # 决定传输量与编码耗时——旧值 1920 会把 8K 立绘砍到 1/4 边长，肉眼可见地糊
+            # 格式与「不放大」属对外契约：WebP 决定发送端可接受的类型；
+            # 边长只允许 ≤ 原图（体积够用时不得缩分辨率，旧实现固定砍到 1920/3840）
             self.assertEqual(image.format, 'WEBP')
-            self.assertLessEqual(max(image.size), 3840)
+            self.assertLessEqual(max(image.size), 2000)
+
+    def test_resolution_is_kept_when_volume_allows(self) -> None:
+        # 超过 3840 的可压缩图：只限体积、不限像素时应当保留原始边长
+        image = Image.linear_gradient('L').resize((4500, 1000)).convert('RGB')
+        buffer = io.BytesIO()
+        image.save(buffer, format='BMP')
+        raw = buffer.getvalue()
+        self.assertGreater(len(raw), LIMIT)
+
+        result = shrink.shrink_image_bytes(raw, LIMIT)
+
+        self.assertLessEqual(len(result), LIMIT)
+        with Image.open(io.BytesIO(result)) as out:
+            # 渐变图压到阈值以内绰绰有余，此时缩分辨率纯属白丢像素
+            self.assertEqual(max(out.size), 4500)
 
     def test_alpha_channel_is_kept(self) -> None:
         raw = _noise_png_rgba(2400)

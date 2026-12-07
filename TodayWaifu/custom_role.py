@@ -39,6 +39,7 @@ from .shared import (
     write_role_map,
     image_upload_sv,
     _normalize_role_name,
+    _shrink_limit_bytes,
     _image_message_from_path,
     _wife_role_source_images,
     _invalidate_candidate_cache,
@@ -562,7 +563,7 @@ async def _send_custom_wife_image_list(bot: Bot, ev: Event, target: str = 'wife'
         # 逐张兜底：扫描与发送之间文件可能被外部删除（清理脚本、另一进程删图），
         # 裸调用会让整条「查看图片」因一张缺失而失败，用户只看到机器人没反应。
         try:
-            image_message = await _image_message_from_path(path)
+            image_message = await _image_message_from_path(path, _shrink_limit_bytes(bot))
         except Exception as exc:
             logger.warning(f'{LOG_PREFIX} 读取自定义图片失败 {path}: {exc}')
             skipped += 1

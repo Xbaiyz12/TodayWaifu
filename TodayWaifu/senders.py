@@ -43,6 +43,13 @@ from .qq_official import (
 )
 from .image_shrink import shrink_image_cached
 
+# 单张图片的通道上限。两条链路的硬限制不同，取值必须分开：
+# - 野机（协议端 onebot 等）：实测 30MB 仍能稳定发出，低于此值无需压缩；
+# - 官机（qq_official）：走素材库上传，SDK 侧 `MAX_IMAGE_BYTES` 就是 10MB，
+#   超了连上传都过不去，只能先压进来。
+WILD_IMAGE_MAX_BYTES = 30 * 1024 * 1024
+OFFICIAL_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+
 
 def _ai_return_draw(kind: str, name: str, text: str | None) -> None:
     """将本次抽取结果注入为 AI 可读摘要。
@@ -139,26 +146,45 @@ def _encode_base64_ref(data: bytes) -> str:
     return f'base64://{b64encode(data).decode()}'
 
 
-def _shrink_limit_bytes() -> int:
-    return _cfg_int('DailyWifeImageMaxSizeMB', 0) * 1024 * 1024
+def _is_official_bot(bot: Bot | None) -> bool:
+    """本次发送是否走官机；拿不到 Bot（预热等后台路径）一律按野机处理。"""
+    return bot is not None and _is_official_qq_bot(bot)
 
 
-def _shrink_image_sync(image: bytes | bytearray) -> bytes:
-    """超过配置阈值的图片转压为 WebP（不可用时退化为 JPEG），结果按原图内容落盘缓存。
+def _shrink_limit_bytes(bot: Bot | None = None) -> int:
+    """单张图片的体积上限，按「谁在发」决定。
+
+    两条通道的硬限制不同，统一取一个值必然有一边不合适：
+    - 官机（qq_official）走素材库上传，SDK 单张上限 10MB，超了直接上传失败；
+    - 野机（协议端 onebot 等）没有这么紧的限制，30MB 以内都能发出去。
+    配置项「角色图片最大体积(MB)」设成非 0 时再取更小者，用于临时收紧（设 0 = 自动）。
+    """
+    cap = OFFICIAL_IMAGE_MAX_BYTES if _is_official_bot(bot) else WILD_IMAGE_MAX_BYTES
+    override = _cfg_int('DailyWifeImageMaxSizeMB', 0)
+    if override > 0:
+        cap = min(cap, override * 1024 * 1024)
+    return cap
+
+
+def _shrink_image_sync(image: bytes | bytearray, limit: int | None = None) -> bytes:
+    """超过上限的图片转压为 WebP（不可用时退化为 JPEG），结果按原图内容落盘缓存。
+
+    `limit` 由调用方按通道给出（见 `_shrink_limit_bytes`）：原图未超限时**原样返回**，
+    一个像素都不动——这正是不再固定按 2MB 压缩的意义，9.6MB 的立绘在野机上是原样发出的。
 
     图片压缩是零点高峰最重的 CPU 开销，单张大图可达秒级；以原图内容为缓存键，可使同一
-    张图片在多次发送之间只压缩一次，后续直接读缓存。阈值取 0 表示关闭压缩，此时原样
-    返回，避免用户关闭该功能后仍承担一次无收益的哈希与查盘开销。
+    张图片在多次发送之间只压缩一次，后续直接读缓存。阈值取 0 表示关闭压缩。
     细节见 `image_shrink` 模块。
     """
     raw = bytes(image)
-    limit = _shrink_limit_bytes()
-    if limit <= 0 or len(raw) <= limit:
+    cap = _shrink_limit_bytes(None) if limit is None else limit
+    if cap <= 0 or len(raw) <= cap:
         return raw
-    data = shrink_image_cached(raw, limit, _gallery_image_cache_root())
+    data = shrink_image_cached(raw, cap, _gallery_image_cache_root())
     if data is not raw:
         logger.debug(
-            f'{LOG_PREFIX} 图片 {len(raw) / 1048576:.1f}MB 超过阈值，已压缩至 {len(data) / 1048576:.2f}MB 后发送'
+            f'{LOG_PREFIX} 图片 {len(raw) / 1048576:.1f}MB 超过通道上限 '
+            f'{cap / 1048576:.0f}MB，已压缩至 {len(data) / 1048576:.2f}MB 后发送'
         )
     return data
 
@@ -180,18 +206,19 @@ async def _image_message(data: bytes) -> Message:
     return MessageSegment.image(await run_blocking(_encode_base64_ref, data))
 
 
-async def _image_message_from_path(path: Path) -> Message:
+async def _image_message_from_path(path: Path, limit: int | None = None) -> Message:
     """由本地文件构造图片消息段；读盘、压缩与编码均在插件线程池内完成。
 
     列图类命令会连续构造大量此类消息段，任一环节留在事件循环上，都会按图片数量累积成
     可感知的卡顿，故此处不接受任何在循环内完成的简化实现。
 
     这里必须过一遍 `_shrink_image_sync`：入库的可能是几十 MB 的原图（上传不再压缩），
-    而发送走的是平台通道，原样塞进去会被协议端拒收。审核通知尤其依赖这一点——整批图
-    发不出去时待审条目会被丢弃，等于「上传成功却永远进不了审核」。
+    而两条通道各有硬上限（野机 30MB / 官机 10MB），超了会被协议端或素材库拒收。审核
+    通知尤其依赖这一点——整批图发不出去时待审条目会被丢弃，等于「上传成功却永远进不了
+    审核」。`limit` 由调用方按当前通道给出；省略时按野机上限处理。
     """
     data = await run_blocking(read_file_bytes_cached, path)
-    return await _image_message(await run_blocking(_shrink_image_sync, data))
+    return await _image_message(await run_blocking(_shrink_image_sync, data, limit))
 
 
 async def _acquire_gallery_image(image_url: str) -> bytes:
@@ -248,7 +275,7 @@ async def _deliver_role_image(
         # 逐次读盘与编码开销显著，缓存命中即可省去
         image = await run_blocking(read_file_bytes_cached, Path(image_url))
 
-    image = await run_blocking(_shrink_image_sync, image)
+    image = await run_blocking(_shrink_image_sync, image, _shrink_limit_bytes(bot))
     # 官方机器人模式下改走「上传图床 + Markdown」，失败时静默降级为下方普通发送
     if await _try_send_official_qq_image(bot, image, text, user_id, is_group):
         return
@@ -308,7 +335,7 @@ async def _deliver_loli_result_image(
     else:
         image_ref = image
     if isinstance(image_ref, (bytes, bytearray)):
-        image_ref = await run_blocking(_shrink_image_sync, image_ref)
+        image_ref = await run_blocking(_shrink_image_sync, image_ref, _shrink_limit_bytes(bot))
     # 官方机器人模式下改走「上传图床 + Markdown」；萝莉/正太与角色图共用同一投递分支
     if isinstance(image_ref, (bytes, bytearray)) and await _try_send_official_qq_image(
         bot, image_ref, text, user_id, is_group
@@ -530,7 +557,7 @@ async def _send_local_image(
                 return
         else:
             image_bytes = await run_blocking(read_file_bytes_cached, Path(image_url))
-            image_bytes = await run_blocking(_shrink_image_sync, image_bytes)
+            image_bytes = await run_blocking(_shrink_image_sync, image_bytes, _shrink_limit_bytes(bot))
             # 官方机器人模式下改走「上传图床 + Markdown」；成功则本次不再追加普通图片段
             if await _try_send_official_qq_image(bot, image_bytes, text, user_id, is_group):
                 return
@@ -624,7 +651,11 @@ async def _send_plain_member_avatar(
             messages.append('\n')
         if text:
             messages.append(text)
-    messages.append(await _image_message(await run_blocking(_shrink_image_sync, avatar)))
+    messages.append(
+        await _image_message(
+            await run_blocking(_shrink_image_sync, avatar, _shrink_limit_bytes(bot))
+        )
+    )
     await _safe_send(bot, messages if len(messages) > 1 else messages[0])
 
 

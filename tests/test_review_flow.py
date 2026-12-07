@@ -105,13 +105,15 @@ def _load_review() -> types.ModuleType:
         review_sv=_FakeSV('审核'),
         review_admin_sv=_FakeSV('审核设置'),
         review_view_sv=_FakeSV('审核查询'),
+        # 待审图片发送前要按通道上限压缩（野机 30MB / 官机 10MB），桩按官机取值
+        _shrink_limit_bytes=lambda bot=None: 10 * 1024 * 1024,
     )
 
     async def _safe_send(_bot, message, *_args, **_kwargs):
         STATE.sent.append(message)
         return None
 
-    async def _image_message_from_path(path):
+    async def _image_message_from_path(path, _limit=None):
         return f'img:{Path(str(path)).name}'
 
     async def _run_blocking(func, *args, **kwargs):

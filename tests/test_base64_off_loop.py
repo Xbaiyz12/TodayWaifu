@@ -148,9 +148,10 @@ class SenderEncodingWiringTests(unittest.TestCase):
         fn = source[source.index('async def _image_message_from_path(') :]
         fn = fn[: fn.index('\n\n\n')]
         self.assertIn('run_blocking(read_file_bytes_cached, path)', fn)
-        # 上传存的是原图（几十 MB 也可能），发送前必须按「角色图片最大体积」压一遍：
-        # 审核通知整批发不出去时待审条目会被丢弃，等于「上传成功却进不了审核」。
-        self.assertIn('run_blocking(_shrink_image_sync, data)', fn)
+        # 上传存的是原图（几十 MB 也可能），发送前必须按当前通道上限（野机 30MB /
+        # 官机 10MB）压一遍：审核通知整批发不出去时待审条目会被丢弃，
+        # 等于「上传成功却进不了审核」。
+        self.assertIn('run_blocking(_shrink_image_sync, data, limit)', fn)
 
     def test_hot_path_senders_no_longer_build_image_segments_inline(self) -> None:
         # `MessageSegment.image(` 出现在这三个热路径中即代表编码回到事件循环，
@@ -167,7 +168,8 @@ class SenderEncodingWiringTests(unittest.TestCase):
         # 同一事件循环仍会被阻塞，只是触发入口不同。
         for name in ('loli.py', 'custom_role.py'):
             source = (PLUGIN / name).read_text(encoding='utf-8')
-            self.assertIn('await _image_message_from_path(path)', source, name)
+            # 第二个实参是按通道算出的体积上限（野机 30MB / 官机 10MB），属必要参数
+            self.assertIn('await _image_message_from_path(path, _shrink_limit_bytes(bot))', source, name)
             self.assertNotIn('MessageSegment.image(path)', source, name)
 
 
