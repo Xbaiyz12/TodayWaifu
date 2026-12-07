@@ -545,6 +545,12 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
             except RuntimeError as exc:
                 return await _safe_send(bot, str(exc))
             if balance < _SPECIFY_COST:
+                # 只在 INFO 留一行：用户报「明明没抽过却说抽过」时，这是唯一能证明
+                # 「失败发生在写记录之前」的凭据，缺了它只能靠猜
+                logger.info(
+                    f'{LOG_PREFIX} 用户 {ev.user_id} 指定{title}积分不足: '
+                    f'需要 {_SPECIFY_COST}，余额 {balance}（未写入每日记录）'
+                )
                 return await _safe_send(
                     bot,
                     f'指定{title}需要 {_SPECIFY_COST} 积分（主人免费），你还有 {balance} 分。',

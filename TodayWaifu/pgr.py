@@ -401,6 +401,10 @@ async def _send_daily_pgr_wife(
             except RuntimeError as exc:
                 return await _safe_send(bot, str(exc))
             if balance < specify_cost:
+                logger.info(
+                    f'{LOG_PREFIX} 用户 {ev.user_id} 指定战双老婆积分不足: '
+                    f'需要 {specify_cost}，余额 {balance}（未写入每日记录）'
+                )
                 return await _safe_send(
                     bot,
                     f'指定战双老婆需要 {specify_cost} 积分（主人免费），你还有 {balance} 分。',
@@ -424,6 +428,18 @@ async def _send_daily_pgr_wife(
             f'战双老婆图库里还没有可用图片。\n把图片放成“{root}\\角色名\\图片文件”即可。',
         )
 
+    # 每日首次有效指令的积分与好感度：战双此前整条链路都没调这里，导致只抽战双的用户
+    # 积分永远是 0，而「指定老婆」要 100 分——再准时的每日用户也永远用不起指定。
+    # `_FAVOR_KINDS` 里本来就登记了 'pgr'，说明设计上就该发，属漏调。发放按
+    # 「kind + 用户 + 天」幂等，重复调用不会再发第二份，故放在发送前无条件调用。
+    result_text = _pgr_result_text(record, str(ev.user_id or ''))
+    if result_text is not None and not is_transient_draw:
+        from .daily_reward import _daily_reward_text
+
+        reward_line = await _daily_reward_text(ev, 'pgr', record.name)
+        if reward_line:
+            result_text = f'{result_text}\n{reward_line}'
+
     # 按图片来源选择发送通道：远程 URL 交给共享发送器下载与压缩，本地路径交由 _send_local_image
     # 处理「文件已不存在」的提示，二者不可互换
     if record.image.startswith(('http://', 'https://')):
@@ -431,7 +447,7 @@ async def _send_daily_pgr_wife(
             bot,
             RoleCandidate(record.name, record.role_ids, (record.image,)),
             record.image,
-            _pgr_result_text(record, str(ev.user_id or '')) or '',
+            result_text or '',
             ev.user_id,
             ev.group_id is not None,
             'pgr',
@@ -442,7 +458,7 @@ async def _send_daily_pgr_wife(
         bot,
         record.image,
         '这张战双老婆图片已经不存在，请重新发送命令。',
-        _pgr_result_text(record, str(ev.user_id or '')),
+        result_text,
         ev.user_id,
         ev.group_id is not None,
         'pgr',

@@ -12,6 +12,7 @@ import json
 import time
 import shutil
 
+from .daily_reward import _daily_reward_text
 from .review import _submit_to_review, move_staged_images
 from .shared import (
     LOG_PREFIX,
@@ -343,6 +344,12 @@ async def _send_loli_record(
     record: WifeRecord,
     text: str = '你今天的萝莉来啦！',
 ) -> None:
+    # 每日首次有效指令的积分：萝莉此前没走这条发放，只抽萝莉的用户积分永远是 0，
+    # 「指定老婆」要 100 分因此必然失败。发放按「kind + 用户 + 天」幂等，重复展示
+    # 同一张记录也不会多发，故无需区分首抽与回看。萝莉不在好感度名单内，只发积分。
+    reward_line = await _daily_reward_text(ev, 'loli', record.name)
+    if reward_line and text:
+        text = f'{text}\n{reward_line}'
     await _send_loli_result_image(
         bot,
         record.image,

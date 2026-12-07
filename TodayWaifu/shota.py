@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+from .daily_reward import _daily_reward_text
 from .shared import (
     LOG_PREFIX,
     CACHE_TTL_SECONDS,
@@ -216,6 +217,12 @@ async def _send_shota_record(
 ) -> None:
     # text 为 None 表示调用方未指定文案，此时才读取配置模板；空字符串是合法值，不应被替换
     message_text = text if text is not None else _get_shota_text()
+    # 每日首次有效指令的积分：正太与萝莉同属「漏调」——两条链路都没走发放，只抽这两类的
+    # 用户积分永远是 0，而「指定老婆」要 100 分，等于永远用不起。发放按「kind + 用户 + 天」
+    # 幂等，回看同一张记录不会重复发放。正太不在好感度名单内，只发积分。
+    reward_line = await _daily_reward_text(ev, 'shota', record.name)
+    if reward_line and message_text:
+        message_text = f'{message_text}\n{reward_line}'
     await _send_shota_result_image(
         bot,
         record.image,
