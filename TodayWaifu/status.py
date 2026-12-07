@@ -17,9 +17,10 @@ from gsuid_core.status.plugin_status import register_status
 from .shared import (
     LOG_PREFIX,
     HELP_ICON_PATH,
+    DAILY_HUSBAND_KINDS,
     STATUS_MIN_RECOMPUTE_SECONDS,
-    logger,
     DailyWifeRecord,
+    logger,
     _today_key,
     _daily_bucket_name,
 )
@@ -89,7 +90,8 @@ async def _today_record_counts() -> dict[str, int]:
             _daily_bucket_name('wife'),
             _daily_bucket_name('loli'),
             _daily_bucket_name('shota'),
-            _daily_bucket_name('husband'),
+            # 老公按游戏分池后每个游戏一个桶：只统计鸣潮会让状态页的数字凭空少一半
+            *(_daily_bucket_name(kind) for kind in DAILY_HUSBAND_KINDS),
         )
 
         async def load() -> dict[str, int]:
@@ -142,7 +144,13 @@ async def get_today_shota_count() -> int:
 
 
 async def get_today_husband_count() -> int:
-    return await _today_record_count('husband')
+    """今日老公总数：把所有游戏的老公池加在一起。
+
+    状态页只有一个「今日老公」指标，按池逐个展示会让面板凭空长出五个数字；
+    而单看鸣潮池又会让其它游戏的老公完全不计数，两个口径都会误导。
+    """
+    counts = await _today_record_counts()
+    return sum(int(counts.get(_daily_bucket_name(kind), 0)) for kind in DAILY_HUSBAND_KINDS)
 
 
 # 注册发生在导入期：图标必须在进程启动阶段即可读，故此处直接解码并转 RGBA，

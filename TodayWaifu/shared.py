@@ -117,9 +117,9 @@ from .senders import (
     _send_local_image,
     _is_valid_image_ref,
     _send_member_petpet,
+    _shrink_limit_bytes,
     image_delivery_backlog,
     _send_loli_result_image,
-    _shrink_limit_bytes,
     _image_message_from_path,
     _send_daily_result_image,
     _send_member_daily_image,
@@ -151,7 +151,6 @@ from .constants import (
     GALLERY_CACHE_MAX_MB,
     EXCLUDED_ROLE_KEYWORDS,
     LIST_FORWARD_THRESHOLD,
-    upload_image_max_bytes,
     DEFAULT_GALLERY_API_URL,
     CIRCUIT_COOLDOWN_SECONDS,
     DEFAULT_GALLERY_BASE_URL,
@@ -176,6 +175,7 @@ from .constants import (
     _daily_item_title,
     _daily_bucket_name,
     _daily_kind_metadata,
+    upload_image_max_bytes,
 )
 from .file_cache import (
     is_url_cached,
@@ -228,10 +228,14 @@ from .invalidation import _invalidate_candidate_cache
 from .source_cache import AsyncSourceCache
 from .kind_metadata import (
     DEFAULT_WIFE_GAME,
+    HUSBAND_GAME_MODES,
+    DAILY_HUSBAND_KINDS,
     DAILY_KIND_METADATA,
     DEFAULT_WIFE_GAME_MODES,
     DailyKindMetadata,
+    husband_mode,
     default_wife_mode,
+    husband_game_label,
     default_wife_game_label,
 )
 from .role_map_store import loads_role_map, write_role_map, migrate_legacy_text_map
@@ -302,6 +306,10 @@ __all__ = [
     'DailyKindMetadata',
     'DEFAULT_WIFE_GAME',
     'DEFAULT_WIFE_GAME_MODES',
+    'HUSBAND_GAME_MODES',
+    'DAILY_HUSBAND_KINDS',
+    'husband_mode',
+    'husband_game_label',
     'default_wife_mode',
     'default_wife_game_label',
     'DailyWifeConfig',

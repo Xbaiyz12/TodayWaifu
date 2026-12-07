@@ -48,9 +48,13 @@ DAILY_KIND_METADATA = {
         gift_success_key='DailyWifeGiftSuccessTemplate',
         gift_success_default='你把今天的老婆{name}送给了对方！',
     ),
+    # 「今日老公」同样按游戏分池：鸣潮老公沿用历史桶与配置键，其余作品各自独占桶。
+    # 只有鸣潮有官方男角色对照表（XWUID 的 husband 节），因此也只有它带抢/送配置；
+    # 异环/战双/终末地/白银之城的老公素材完全来自用户上传，抢送依赖角色 ID 转移，
+    # 登记了也读不到配置项，故留空。
     'husband': DailyKindMetadata(
         bucket='husbands',
-        title='老公',
+        title='鸣潮老公',
         role_mode='husband',
         # 复用老婆的抢成功率键：两者共用同一概率配置，避免出现语义重复的配置项。
         text_template_key='DailyHusbandTextTemplate',
@@ -69,6 +73,62 @@ DAILY_KIND_METADATA = {
         role_mode='nte',
         text_template_key='DailyWifeNteTextTemplate',
         text_template_default='你今天的异环老婆是{name}。',
+        rob_enabled_key='',
+        rob_success_rate_key='',
+        rob_success_key='',
+        rob_success_default='',
+        gift_enabled_key='',
+        gift_success_key='',
+        gift_success_default='',
+    ),
+    'nte_husband': DailyKindMetadata(
+        bucket='nte_husbands',
+        title='异环老公',
+        role_mode='nte_husband',
+        text_template_key='DailyNteHusbandTextTemplate',
+        text_template_default='你今天的异环老公是{name}。',
+        rob_enabled_key='',
+        rob_success_rate_key='',
+        rob_success_key='',
+        rob_success_default='',
+        gift_enabled_key='',
+        gift_success_key='',
+        gift_success_default='',
+    ),
+    'pgr_husband': DailyKindMetadata(
+        bucket='pgr_husbands',
+        title='战双老公',
+        role_mode='pgr_husband',
+        text_template_key='DailyPgrHusbandTextTemplate',
+        text_template_default='你今天的战双老公是{name}。',
+        rob_enabled_key='',
+        rob_success_rate_key='',
+        rob_success_key='',
+        rob_success_default='',
+        gift_enabled_key='',
+        gift_success_key='',
+        gift_success_default='',
+    ),
+    'endfield_husband': DailyKindMetadata(
+        bucket='endfield_husbands',
+        title='终末地老公',
+        role_mode='endfield_husband',
+        text_template_key='DailyEndfieldHusbandTextTemplate',
+        text_template_default='你今天的终末地老公是{name}。',
+        rob_enabled_key='',
+        rob_success_rate_key='',
+        rob_success_key='',
+        rob_success_default='',
+        gift_enabled_key='',
+        gift_success_key='',
+        gift_success_default='',
+    ),
+    'silver_husband': DailyKindMetadata(
+        bucket='silver_husbands',
+        title='白银之城老公',
+        role_mode='silver_husband',
+        text_template_key='DailySilverHusbandTextTemplate',
+        text_template_default='你今天的白银之城老公是{name}。',
         rob_enabled_key='',
         rob_success_rate_key='',
         rob_success_key='',
@@ -209,3 +269,43 @@ def default_wife_game_label(mode: str) -> str:
         if item == mode:
             return label
     return DEFAULT_WIFE_GAME
+
+
+# 「今日老公」与「今日老婆」一一对应：每个游戏一个老公池，素材彼此隔离。
+# 鸣潮沿用历史键 `husband`（已有记录与配置都指向它），其余按 `<游戏>老公` 命名。
+# 这里必须显式枚举而不是由 DAILY_KIND_METADATA 推导：元数据里还混着萝莉/正太等
+# 非游戏类型，推导会把它们当成「老公游戏」。
+HUSBAND_GAME_MODES: dict[str, str] = {
+    '鸣潮': 'husband',
+    '异环': 'nte_husband',
+    '战双': 'pgr_husband',
+    '终末地': 'endfield_husband',
+    '白银之城': 'silver_husband',
+}
+
+HUSBAND_GAME = '鸣潮'
+
+# 老公类型的完整集合，供每日记录清理、好感度与状态页遍历。
+DAILY_HUSBAND_KINDS: tuple[str, ...] = tuple(HUSBAND_GAME_MODES.values())
+
+
+def husband_mode(raw: str) -> str:
+    """把游戏名或模式名换成老公模式名，无法识别时按鸣潮处理。
+
+    与 `default_wife_mode` 同一口径：控制台与指令用中文游戏名，老配置里可能直接
+    写 `nte_husband` 这类模式名，两种都要认。
+    """
+    text = str(raw or '').strip()
+    if text in HUSBAND_GAME_MODES:
+        return HUSBAND_GAME_MODES[text]
+    if text in HUSBAND_GAME_MODES.values():
+        return text
+    return 'husband'
+
+
+def husband_game_label(kind: str) -> str:
+    """模式名反查游戏名；未知模式回落到鸣潮。"""
+    for label, item in HUSBAND_GAME_MODES.items():
+        if item == kind:
+            return label
+    return HUSBAND_GAME

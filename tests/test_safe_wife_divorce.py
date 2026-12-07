@@ -46,6 +46,13 @@ class SafeWifeDivorceTests(unittest.IsolatedAsyncioTestCase):
             '_safe_send': self.messages,
             '_set_card': AsyncMock(),
             '_daily_bucket_name': {'wife': 'wives', 'husband': 'husbands'}.__getitem__,
+            '_daily_item_title': {
+                'wife': '老婆',
+                'husband': '老公',
+                'loli': '萝莉',
+                'shota': '正太',
+            }.__getitem__,
+            'DAILY_HUSBAND_KINDS': ('husband',),
             '_daily_context_lock': lambda ev: self.lock,
             '_load_daily_context': AsyncMock(return_value=self.context),
             '_save_daily_records': self.saved,

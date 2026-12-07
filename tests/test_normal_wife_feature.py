@@ -214,7 +214,7 @@ class NormalWifeFeatureTests(unittest.IsolatedAsyncioTestCase):
             '_role_mode': lambda mode: mode,
             '_role_map_title': lambda mode: '老婆',
             '_load_mode_role_map': lambda mode: dict(role_map),
-            '_load_custom_upload_candidates': lambda: (),
+            '_load_custom_upload_candidates': lambda target='wife': (),
             '_fetch_gallery_payload_sync': lambda: {'roles': []},
             '_parse_role_candidates': lambda payload, mode, rmap: (gallery_role,),
             '_load_local_candidates': lambda mode: ((local_role_1201, local_role_9999), None),

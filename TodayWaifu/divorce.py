@@ -13,6 +13,7 @@ from .favor import penalize_divorce
 from .points import _add_points, _get_balance, _spend_points
 from .shared import (
     LOG_PREFIX,
+    DAILY_HUSBAND_KINDS,
     Bot,
     Event,
     logger,
@@ -21,6 +22,7 @@ from .shared import (
     _safe_send,
     divorce_sv,
     _wife_state,
+    _daily_item_title,
     _daily_bucket_name,
     _daily_context_lock,
     _load_daily_context,
@@ -41,12 +43,17 @@ DIVORCE_COMMANDS = (
     '今日群友离婚',
     '和群友离婚',
 )
+
+
 # 老公/萝莉/正太各自独立成组：其存储桶与展示名不同，不能与老婆命令合并处理。
-HUSBAND_DIVORCE_COMMANDS = (
-    '老公离婚',
-    '离婚老公',
-    '今日老公离婚',
-    '和老公离婚',
+# 老公按游戏分池后，每个游戏一组词：`异环老公离婚` 只能离异环老公，不能碰鸣潮的记录。
+def _husband_divorce_words(kind: str) -> tuple[str, ...]:
+    title = _daily_item_title(kind)
+    return (f'{title}离婚', f'离婚{title}', f'今日{title}离婚', f'和{title}离婚')
+
+
+HUSBAND_DIVORCE_COMMANDS = tuple(
+    dict.fromkeys(('老公离婚', '离婚老公', '今日老公离婚', '和老公离婚', *_husband_divorce_words('husband')))
 )
 LOLI_DIVORCE_COMMANDS = (
     '萝莉离婚',
@@ -84,17 +91,9 @@ def _divorce_result_name(kind: str, name: str) -> str:
 
 async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
     user_key = _user_key(ev)
-    # 展示名按 kind 就地映射：离婚是低频操作，为此引入类型元数据表反而增加耦合。
-    title = {
-        'wife': '老婆',
-        'husband': '老公',
-        'loli': '萝莉',
-        'shota': '正太',
-        'nte': '异环老婆',
-        'pgr': '战双老婆',
-        'endfield': '终末地老婆',
-        'silver': '白银之城老婆',
-    }[kind]
+    # 展示名统一走类型元数据：老公按游戏分池后，这里若继续用写死的字典，
+    # 新增的「异环老公」等键会直接 KeyError，整条离婚命令无响应。
+    title = _daily_item_title(kind)
     logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 在群 {ev.group_id or "direct"} 发起{title}离婚')
 
     response: str | None = None
@@ -174,7 +173,7 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
         # 锁定保护绑定在「当前这段婚姻」上，离婚后应随之失效，不能延续到新抽到的老婆。
         await _set_card(ev, user_key, 'locked', False)
         # 离婚让该角色对提出者降好感；只有带角色名的条目才计入，萝莉/正太/群友不参与。
-        if kind in ('wife', 'husband', 'nte', 'pgr') and divorced_role_name:
+        if (kind in ('wife', 'nte', 'pgr') or kind in DAILY_HUSBAND_KINDS) and divorced_role_name:
             await penalize_divorce(user_key, ev.bot_id, divorced_role_name)
     if response is not None:
         return await _safe_send(bot, response)
@@ -210,6 +209,66 @@ async def divorce_wife(bot: Bot, ev: Event) -> None:
 )
 async def divorce_husband(bot: Bot, ev: Event) -> None:
     await _send_divorce(bot, ev, 'husband')
+
+
+@divorce_sv.on_fullmatch(
+    _husband_divorce_words('nte_husband'),
+    block=True,
+    to_ai="""结束当前用户今天的异环老公关系。
+    当用户说“异环老公离婚”“离婚异环老公”时调用。
+    Args:
+        text: 无需参数，留空即可
+    """,
+    covers=['结束今日异环老公关系'],
+    aliases=['今日老婆·异环老公离婚'],
+)
+async def divorce_nte_husband(bot: Bot, ev: Event) -> None:
+    await _send_divorce(bot, ev, 'nte_husband')
+
+
+@divorce_sv.on_fullmatch(
+    _husband_divorce_words('pgr_husband'),
+    block=True,
+    to_ai="""结束当前用户今天的战双老公关系。
+    当用户说“战双老公离婚”“离婚战双老公”时调用。
+    Args:
+        text: 无需参数，留空即可
+    """,
+    covers=['结束今日战双老公关系'],
+    aliases=['今日老婆·战双老公离婚'],
+)
+async def divorce_pgr_husband(bot: Bot, ev: Event) -> None:
+    await _send_divorce(bot, ev, 'pgr_husband')
+
+
+@divorce_sv.on_fullmatch(
+    _husband_divorce_words('endfield_husband'),
+    block=True,
+    to_ai="""结束当前用户今天的终末地老公关系。
+    当用户说“终末地老公离婚”“离婚终末地老公”时调用。
+    Args:
+        text: 无需参数，留空即可
+    """,
+    covers=['结束今日终末地老公关系'],
+    aliases=['今日老婆·终末地老公离婚'],
+)
+async def divorce_endfield_husband(bot: Bot, ev: Event) -> None:
+    await _send_divorce(bot, ev, 'endfield_husband')
+
+
+@divorce_sv.on_fullmatch(
+    _husband_divorce_words('silver_husband'),
+    block=True,
+    to_ai="""结束当前用户今天的白银之城老公关系。
+    当用户说“白银之城老公离婚”“离婚白银之城老公”时调用。
+    Args:
+        text: 无需参数，留空即可
+    """,
+    covers=['结束今日白银之城老公关系'],
+    aliases=['今日老婆·白银之城老公离婚'],
+)
+async def divorce_silver_husband(bot: Bot, ev: Event) -> None:
+    await _send_divorce(bot, ev, 'silver_husband')
 
 
 @divorce_sv.on_fullmatch(

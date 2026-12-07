@@ -58,23 +58,38 @@ class AssignHusbandTests(unittest.TestCase):
         self.assertEqual(sv.pm, 1)
         self.assertEqual(sv.priority, 2)
 
-    def test_handler_reads_husband_candidates_and_writes_husbands_bucket(self) -> None:
+    def test_handler_delegates_to_target_scoped_assignment(self) -> None:
+        # 老公按游戏分池后，取候选/落桶统一交给 _send_assign_wife(target)：
+        # 再写一份「只读鸣潮池」的实现会让 分配异环老公 永远找不到角色。
         source = _function_source(DAILY_PATH, '_send_assign_husband')
-        self.assertIn("_load_candidates('husband')", source)
-        self.assertIn("_filter_by_mode(candidates, 'husband')", source)
-        self.assertIn("('husbands', target_key, assigned_record)", source)
-        self.assertIn("kind='husband'", source)
+        self.assertIn('_husband_available', source)
+        self.assertIn('_send_assign_wife(bot, ev, target)', source)
 
-    def test_assignment_parser_removes_husband_command_words(self) -> None:
+    def test_assignment_handler_uses_target_bucket_and_pool(self) -> None:
+        source = _function_source(DAILY_PATH, '_send_assign_wife')
+        self.assertIn('_load_candidates(target)', source)
+        self.assertIn('_filter_by_mode(candidates, target)', source)
+        self.assertIn('_daily_bucket_name(target)', source)
+
+    def test_assignment_parser_strips_every_assign_word(self) -> None:
+        # 逐个剥词会让「分配异环老公」里的「异环老公」残留成角色名的一部分；
+        # 统一遍历 _ALL_ASSIGN_WORDS 才能把各游戏写法一起清掉。
         source = _function_source(DAILY_PATH, '_assignment_role_name')
-        self.assertIn("'分配老公'", source)
-        self.assertIn("'分配今日老公'", source)
-        self.assertIn("'老公'", source)
+        self.assertIn('_ALL_ASSIGN_WORDS', source)
+
+    def test_assign_word_sets_cover_wife_and_husband_separately(self) -> None:
+        source = _function_source(DAILY_PATH, '_assign_words_for')
+        self.assertIn('target.head_suffix == suffix', source)
+        text = _source(DAILY_PATH)
+        self.assertIn("_ASSIGN_WORDS: tuple[str, ...] = _assign_words_for('老婆')", text)
+        self.assertIn("_HUSBAND_ASSIGN_WORDS: tuple[str, ...] = _assign_words_for('老公')", text)
 
     def test_husband_assign_commands_have_prefix_and_usage_handlers(self) -> None:
         source = _source(DAILY_PATH)
-        self.assertRegex(source, r"@assign_husband_sv\.on_prefix\(\s*\('分配老公', '分配今日老公'\)")
-        self.assertRegex(source, r"@assign_husband_sv\.on_fullmatch\(\s*\('分配老公', '分配今日老公'\)")
+        # 老公命令挂在独立的 SV 上，靠 _assign_target_from_command 反查具体游戏
+        self.assertRegex(source, r"@assign_husband_sv\.on_prefix\(\s*_HUSBAND_ASSIGN_WORDS")
+        self.assertRegex(source, r"@assign_husband_sv\.on_fullmatch\(\s*_HUSBAND_ASSIGN_WORDS")
+        self.assertIn("_assign_target_from_command(getattr(ev, 'command', ''), 'husband')", source)
 
     def test_help_lists_assign_husband(self) -> None:
         data = json.loads(_source(HELP_PATH))

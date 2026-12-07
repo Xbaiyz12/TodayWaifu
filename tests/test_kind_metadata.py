@@ -36,10 +36,24 @@ class DailyKindMetadataTests(unittest.TestCase):
         kinds = _load_module()
         self.assertEqual(
             set(kinds.DAILY_KIND_METADATA),
-            {'wife', 'husband', 'loli', 'shota', 'nte', 'pgr', 'endfield', 'silver', 'normal'},
+            {
+                'wife',
+                'husband',
+                'nte_husband',
+                'pgr_husband',
+                'endfield_husband',
+                'silver_husband',
+                'loli',
+                'shota',
+                'nte',
+                'pgr',
+                'endfield',
+                'silver',
+                'normal',
+            },
         )
         self.assertEqual(kinds.daily_kind_metadata('wife').bucket, 'wives')
-        self.assertEqual(kinds.daily_kind_metadata('husband').title, '老公')
+        self.assertEqual(kinds.daily_kind_metadata('husband').title, '鸣潮老公')
         self.assertEqual(kinds.daily_kind_metadata('loli').rob_enabled_key, 'DailyLoliRobEnabled')
         self.assertEqual(kinds.daily_kind_metadata('shota').bucket, 'shotas')
         self.assertEqual(kinds.daily_kind_metadata('shota').title, '正太')
@@ -67,6 +81,34 @@ class DailyKindMetadataTests(unittest.TestCase):
             kinds.daily_kind_metadata('husband').gift_success_default,
             '你把今天的老公{name}送给了对方！',
         )
+
+    def test_every_game_has_an_isolated_husband_kind(self) -> None:
+        # 老公按游戏分池：桶名、展示名、角色模式与文案键都必须各不相同，
+        # 任一项重复都会让某个游戏的老公与他人的记录串台。
+        kinds = _load_module()
+        for game, kind in kinds.HUSBAND_GAME_MODES.items():
+            metadata = kinds.daily_kind_metadata(kind)
+            self.assertEqual(metadata.role_mode, kind, game)
+            self.assertIn(game, metadata.title, game)
+            self.assertIn('老公', metadata.title, game)
+        buckets = {kinds.daily_kind_metadata(kind).bucket for kind in kinds.DAILY_HUSBAND_KINDS}
+        self.assertEqual(len(buckets), len(kinds.DAILY_HUSBAND_KINDS))
+        templates = {kinds.daily_kind_metadata(kind).text_template_key for kind in kinds.DAILY_HUSBAND_KINDS}
+        self.assertEqual(len(templates), len(kinds.DAILY_HUSBAND_KINDS))
+        # 非鸣潮的老公没有角色 ID 对照表，不能登记抢/送配置键
+        for kind in kinds.DAILY_HUSBAND_KINDS:
+            if kind == 'husband':
+                continue
+            self.assertEqual(kinds.daily_kind_metadata(kind).rob_enabled_key, '')
+            self.assertEqual(kinds.daily_kind_metadata(kind).gift_enabled_key, '')
+
+    def test_husband_game_labels_round_trip(self) -> None:
+        kinds = _load_module()
+        for game in kinds.HUSBAND_GAME_MODES:
+            self.assertEqual(kinds.husband_game_label(kinds.husband_mode(game)), game)
+            self.assertEqual(kinds.husband_mode(game), kinds.HUSBAND_GAME_MODES[game])
+        # 未知写法按鸣潮处理，与 daily_kind_metadata 的回落策略一致
+        self.assertEqual(kinds.husband_mode('不存在的游戏'), 'husband')
 
     def test_unknown_kind_keeps_legacy_wife_fallback(self) -> None:
         # 返回同一对象（is 而非 ==）而非等价副本：调用方可能依赖恒等性做缓存或比较，

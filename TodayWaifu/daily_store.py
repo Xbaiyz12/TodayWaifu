@@ -22,9 +22,14 @@ from .domain import WifeRecord
 from .models import DailyWifeRecord
 from .senders import _is_valid_image_ref
 from .payloads import WifeData, CardState, DailyContext, RoleRecordValue
-from .constants import LOG_PREFIX, DAILY_WIFE_KINDS, ALL_DAILY_RECORD_KINDS, _daily_bucket_name
+from .constants import LOG_PREFIX, DAILY_WIFE_KINDS, DAILY_HUSBAND_KINDS, ALL_DAILY_RECORD_KINDS, _daily_bucket_name
 from .display_name import name_from_event
 from .invalidation import _invalidate_status_cache
+
+# 跨池互斥只在同性别分组内生效：一个人一天只能有一个老婆、一个老公，
+# 但老婆与老公分属两组，可以同时各持有一个。
+_DAILY_POOL_GROUPS: dict[str, tuple[str, ...]] = {kind: DAILY_WIFE_KINDS for kind in DAILY_WIFE_KINDS}
+_DAILY_POOL_GROUPS.update({kind: DAILY_HUSBAND_KINDS for kind in DAILY_HUSBAND_KINDS})
 
 
 def _daily_context_lock(ev: Event) -> asyncio.Lock:
@@ -328,16 +333,19 @@ def _get_today_context(data: WifeData, ev: Event) -> DailyContext:
 
 
 async def _get_other_daily_wife_name(ev: Event, requested_kind: str) -> str | None:
-    """返回用户当日在其它老婆池中已持有的角色名，用于互斥校验。
+    """返回用户当日在同一性别池里其它游戏已持有的角色名，用于互斥校验。
 
-    返回 None 有两种含义：请求的模式不属于老婆池，或用户在其它的池中均无有效记录；
-    调用方据此只需区分「存在冲突」与「无冲突」。
+    池子按性别分成两组：老婆（鸣潮/异环/战双/终末地/白银之城）与老公（同样按游戏分池）。
+    同组内互斥——「同一个人一天只能持有一个今日老婆/今日老公」；两组之间互不影响，
+    因此用户可以同时有一个老婆和一个老公。
+    返回 None 有两义：请求的模式不属于任何一组，或用户在组内其它池中均无有效记录。
     """
-    if requested_kind not in DAILY_WIFE_KINDS:
+    group = _DAILY_POOL_GROUPS.get(requested_kind)
+    if not group:
         return None
     context = await _load_daily_context(ev)
     user_key = _user_key(ev)
-    for kind in DAILY_WIFE_KINDS:
+    for kind in group:
         if kind == requested_kind:
             continue
         raw = context[_daily_bucket_name(kind)].get(user_key)

@@ -51,8 +51,8 @@ def _extract_assignment(path: Path, name: str, namespace: dict) -> object:
 
 
 def _targets():
-    import importlib.util
     import sys
+    import importlib.util
 
     spec = importlib.util.spec_from_file_location('todaywaifu_targets_for_assign', TARGETS_PATH)
     module = importlib.util.module_from_spec(spec)
@@ -105,10 +105,19 @@ class AssignTargetRoutingTests(unittest.TestCase):
         self.assertEqual(self.routing('分配白银之城老婆'), 'silver')
         self.assertEqual(self.routing('分配鸣潮老婆'), 'wife')
 
-    def test_bare_command_falls_back_to_wuwa(self) -> None:
+    def test_husband_command_word_selects_husband_pool(self) -> None:
+        # 只比游戏名时「分配异环老公」会被异环老婆截走；必须按「游戏名+称呼」整体匹配
+        self.assertEqual(self.routing('分配异环老公', 'husband'), 'nte_husband')
+        self.assertEqual(self.routing('分配今日终末地老公', 'husband'), 'endfield_husband')
+        self.assertEqual(self.routing('分配鸣潮老公', 'husband'), 'husband')
+        self.assertEqual(self.routing('分配白银之城老公', 'husband'), 'silver_husband')
+
+    def test_bare_command_falls_back_to_given_default(self) -> None:
         self.assertEqual(self.routing('分配老婆'), 'wife')
         self.assertEqual(self.routing('分配今日老婆'), 'wife')
         self.assertEqual(self.routing(''), 'wife')
+        self.assertEqual(self.routing('分配老公', 'husband'), 'husband')
+        self.assertEqual(self.routing('', 'husband'), 'husband')
 
     def test_game_name_in_argument_is_honoured(self) -> None:
         # 「分配老婆 终末地 莱万汀」：游戏名落在参数里，若当角色名去查永远查不到
@@ -120,6 +129,14 @@ class AssignTargetRoutingTests(unittest.TestCase):
         self.assertEqual(self.split('莱万汀', 'wife'), ('wife', '莱万汀'))
         # 参数恰好等于游戏名时不能把角色名清空：保持原样，让后面的「未找到」提示照常出现
         self.assertEqual(self.split('终末地', 'endfield'), ('endfield', '终末地'))
+
+    def test_husband_game_names_resolve_inside_husband_targets(self) -> None:
+        # 「分配老公 异环 忌炎」必须落到异环老公池；若按游戏名裸匹配会命中异环老婆，
+        # 去老婆池里找男角色，最后只会回「未找到」。
+        self.assertEqual(self.split('异环 忌炎', 'husband'), ('nte_husband', '忌炎'))
+        self.assertEqual(self.split('终末地的 某人', 'husband'), ('endfield_husband', '某人'))
+        # 老婆目标里带「老公」的游戏名不应被当成老公池
+        self.assertEqual(self.split('异环 今汐', 'nte'), ('nte', '今汐'))
 
 
 class AssignSourceTests(unittest.TestCase):
@@ -137,13 +154,21 @@ class AssignSourceTests(unittest.TestCase):
             'custom_role_target': self.targets.custom_role_target,
         }
         namespace['_assign_words'] = _extract_function(DAILY_PATH, '_assign_words', dict(namespace))
+        namespace['_assign_words_for'] = _extract_function(DAILY_PATH, '_assign_words_for', dict(namespace))
         words = _extract_assignment(DAILY_PATH, '_ASSIGN_WORDS', namespace)
+        husband_words = _extract_assignment(DAILY_PATH, '_HUSBAND_ASSIGN_WORDS', namespace)
         for target in self.targets.CUSTOM_ROLE_TARGETS.values():
-            if target.key == 'husband':
+            if target.head_suffix != '老婆':
                 continue
             self.assertIn(f'分配{target.title}' if target.key != 'wife' else '分配老婆', words)
         self.assertIn('分配老婆', words)
-        self.assertNotIn('分配老公', words)  # 老公有独立的 SVG（assign_husband_sv）
+        self.assertNotIn('分配老公', words)  # 老公有独立的 SV（assign_husband_sv）
+        # 老公按游戏分池后，每个游戏都要有独立命令，且不能混进老婆的指令集合
+        for target in self.targets.CUSTOM_ROLE_TARGETS.values():
+            if target.head_suffix != '老公':
+                continue
+            self.assertIn(f'分配{target.title}', husband_words)
+            self.assertNotIn(f'分配{target.title}', words)
 
     def test_candidates_are_loaded_by_target(self) -> None:
         block = self.source[self.source.index('async def _send_assign_wife('):]

@@ -21,8 +21,18 @@ from .shared import (
 
 # 每日发放标记所在桶：沿用 marker 语义，值为 True。
 _DAILY_REWARD_BUCKET = 'daily_rewards'
-# 仅这些条目带角色名，才发放好感度；萝莉/正太无角色名，不参与。
-_FAVOR_KINDS = ('wife', 'husband', 'pgr', 'nte')
+# 带角色名的条目才发放好感度；萝莉/正太无角色名，不参与。
+# 老公按游戏分池后，每个池子都是独立条目，各自按角色名计好感度。
+_FAVOR_KINDS = (
+    'wife',
+    'husband',
+    'nte_husband',
+    'pgr_husband',
+    'endfield_husband',
+    'silver_husband',
+    'pgr',
+    'nte',
+)
 
 
 def _reward_key(ev: Event, kind: str) -> str:

@@ -33,24 +33,58 @@ def _load_targets():
 class CustomRoleTargetTableTests(unittest.TestCase):
     def test_registered_games_and_pgr_exclusion(self) -> None:
         targets = _load_targets()
-        # 顺序即命令注册顺序，也决定了帮助图的展示顺序。
-        # 战双刻意不在表内：它已有自己的图库目录与上传命令，再生成一套同名命令会互相争抢。
-        # husband 是「今日老公」的性别池，不是游戏，故排在所有游戏之后。
-        self.assertEqual(tuple(targets.CUSTOM_ROLE_TARGETS), ('wife', 'nte', 'endfield', 'silver', 'husband'))
+        # 顺序即命令注册顺序，也决定了帮助图的展示顺序：先老婆，后按游戏分的老公。
+        # 战双老婆刻意不在表内：它已有自己的图库目录与上传命令，再生成一套同名命令会互相争抢。
+        # 但战双**老公**在表内：它没有既有目录，素材走独立的自定义图堆。
+        self.assertEqual(
+            tuple(targets.CUSTOM_ROLE_TARGETS),
+            (
+                'wife',
+                'nte',
+                'endfield',
+                'silver',
+                'husband',
+                'nte_husband',
+                'pgr_husband',
+                'endfield_husband',
+                'silver_husband',
+            ),
+        )
         self.assertEqual(
             [targets.custom_role_target(key).game for key in targets.CUSTOM_ROLE_TARGETS],
-            ['鸣潮', '异环', '终末地', '白银之城', ''],
+            ['鸣潮', '异环', '终末地', '白银之城', '鸣潮', '异环', '战双', '终末地', '白银之城'],
         )
         self.assertNotIn('pgr', targets.CUSTOM_ROLE_TARGETS)
 
-    def test_husband_target_uses_male_wording_and_own_store(self) -> None:
+    def test_every_game_has_its_own_husband_target(self) -> None:
+        targets = _load_targets()
+        husbands = [item for item in targets.CUSTOM_ROLE_TARGETS.values() if item.head_suffix == '老公']
+        # 每个游戏一个老公池：五个游戏对应五个目标，少一个就等于该游戏抽不到老公
+        self.assertEqual(
+            [item.key for item in husbands],
+            ['husband', 'nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband'],
+        )
+        self.assertEqual([item.game for item in husbands], ['鸣潮', '异环', '战双', '终末地', '白银之城'])
+        for item in husbands:
+            # 命令必须带游戏名（鸣潮的历史词另由 legacy_commands 提供），
+            # 否则「创建老公」这样的短词会把其它游戏的命令全部吃掉
+            self.assertEqual(item.keyword, item.game)
+            self.assertIn(item.keyword, item.create_words[0])
+            self.assertIn('老公', item.upload_words[0])
+        # 图堆与对照表必须彼此独立：混在一起会让同名男角色在多个游戏间串图
+        self.assertEqual(len({item.map_name for item in husbands}), len(husbands))
+        self.assertEqual(len({item.pile_name for item in husbands}), len(husbands))
+
+    def test_wuwa_husband_keeps_legacy_words_and_store(self) -> None:
         targets = _load_targets()
         husband = targets.custom_role_target('husband')
-        # 老公目标没有游戏前缀，称呼是「老公」：命令必须是「上传老公图片」而不是「上传老婆图片」
-        self.assertEqual(husband.keyword, '')
+        # 鸣潮老公是历史入口：「上传老公图片」这些老命令必须照旧可用
+        self.assertEqual(husband.title, '鸣潮老公')
         self.assertEqual(husband.head_suffix, '老公')
-        self.assertEqual(husband.create_words[:2], ('创建老公', '老公创建'))
-        self.assertEqual(husband.upload_words[:2], ('上传老公图片', '老公上传图片'))
+        self.assertEqual(husband.create_words[:2], ('创建鸣潮老公', '鸣潮老公创建'))
+        self.assertIn('创建老公', husband.create_words)
+        self.assertEqual(husband.upload_words[:2], ('上传鸣潮老公图片', '鸣潮老公上传图片'))
+        self.assertIn('上传老公图片', husband.upload_words)
         # 独立表与图堆：混进 custom_role_pile 会让同名角色（如「忌炎」）在两个池子里串图
         self.assertEqual(husband.map_name, 'custom_role_map_husband.json')
         self.assertEqual(husband.pile_name, 'custom_role_pile_husband')
@@ -71,22 +105,19 @@ class CustomRoleTargetTableTests(unittest.TestCase):
         self.assertIn('创建老婆', wife.create_words)
         self.assertIn('上传老婆图片', wife.upload_words)
         # 兼容词只属于鸣潮：给别的游戏补上无前缀别名会让「创建老婆」指向不明确的游戏
-        for key in ('nte', 'endfield', 'silver'):
+        for key in ('nte', 'endfield', 'silver', 'nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband'):
             self.assertEqual(targets.custom_role_target(key).legacy_commands, {}, key)
 
     def test_every_target_keyword_is_a_game_name(self) -> None:
         targets = _load_targets()
         for item in targets.CUSTOM_ROLE_TARGETS.values():
-            if item.key == 'husband':
-                # 老公不属于某个游戏：keyword 为空是设计值，称呼由 head_suffix 提供
-                self.assertEqual(item.keyword, '')
-                self.assertIn(item.head_suffix, item.create_words[0])
-                self.assertIn(item.head_suffix, item.title)
-                continue
-            # keyword 进的是指令词与提示文案，空串会让命令退回无前缀的旧形态
+            # keyword 进的是指令词与提示文案，空串会让命令退回无前缀的旧形态，
+            # 多个目标就会争抢同一个短词
             self.assertTrue(item.keyword, item.key)
             self.assertIn(item.keyword, item.create_words[0])
             self.assertIn(item.keyword, item.title)
+            self.assertIn(item.head_suffix, item.create_words[0])
+            self.assertIn(item.head_suffix, item.title)
 
     def test_each_game_has_an_isolated_data_store(self) -> None:
         targets = _load_targets()

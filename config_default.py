@@ -297,13 +297,35 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     '_DividerDailyHusband': GsDivider('今日老公', ''),
     'DailyWifeHusbandEnabled': GsBoolConfig(
         '启用今日老公',
-        '开启后可使用「今日老公」命令，只抽取男角色；关闭后命令不生效',
+        '开启后可使用「今日老公」「今日异环老公」「今日战双老公」「今日终末地老公」'
+        '「今日白银之城老公」，每个游戏各自一个池子；关闭后这些命令都不生效',
         False,
     ),
     'DailyHusbandTextTemplate': GsStrConfig(
         '今日老公文字模板',
-        '今日老公的文字说明模板，可用变量：{name} 角色名，{role_id} 数字 ID',
+        '今日老公（鸣潮）的文字说明模板，可用变量：{name} 角色名，{role_id} 数字 ID',
         '你今天的老公是{name}',
+    ),
+    # 其余游戏的老公素材完全来自用户上传，文案各自独立，便于按作品调整措辞。
+    'DailyNteHusbandTextTemplate': GsStrConfig(
+        '今日异环老公文字模板',
+        '今日异环老公的文字说明模板，可用变量：{name} 角色名',
+        '你今天的异环老公是{name}。',
+    ),
+    'DailyPgrHusbandTextTemplate': GsStrConfig(
+        '今日战双老公文字模板',
+        '今日战双老公的文字说明模板，可用变量：{name} 角色名',
+        '你今天的战双老公是{name}。',
+    ),
+    'DailyEndfieldHusbandTextTemplate': GsStrConfig(
+        '今日终末地老公文字模板',
+        '今日终末地老公的文字说明模板，可用变量：{name} 角色名',
+        '你今天的终末地老公是{name}。',
+    ),
+    'DailySilverHusbandTextTemplate': GsStrConfig(
+        '今日白银之城老公文字模板',
+        '今日白银之城老公的文字说明模板，可用变量：{name} 角色名',
+        '你今天的白银之城老公是{name}。',
     ),
     '_DividerDailyLoli': GsDivider('今日萝莉', ''),
     'DailyLoliEnabled': GsBoolConfig(

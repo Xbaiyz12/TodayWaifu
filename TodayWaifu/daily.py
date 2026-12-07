@@ -17,6 +17,7 @@ import random
 from .points import _add_points, _get_balance, _spend_points
 from .shared import (
     LOG_PREFIX,
+    DAILY_HUSBAND_KINDS,
     LIST_FORWARD_THRESHOLD,
     DEFAULT_WIFE_GAME_MODES,
     Bot,
@@ -38,6 +39,7 @@ from .shared import (
     _wife_state,
     wife_list_sv,
     daily_wife_sv,
+    group_game_sv,
     assign_wife_sv,
     get_role_quote,
     _filter_by_mode,
@@ -63,6 +65,7 @@ from .shared import (
     _husband_available,
     _pick_group_member,
     _save_daily_record,
+    group_game_view_sv,
     _daily_context_lock,
     _load_daily_context,
     _save_daily_records,
@@ -74,9 +77,7 @@ from .shared import (
     daily_normal_wife_sv,
     daily_silver_wife_sv,
     default_game_view_sv,
-    group_game_sv,
     resolve_display_name,
-    group_game_view_sv,
     _is_official_qq_event,
     _marry_member_enabled,
     daily_endfield_wife_sv,
@@ -88,14 +89,14 @@ from .shared import (
     _send_marry_member_result_image,
 )
 from .constants import _cfg_int
-from .custom_targets import CUSTOM_ROLE_TARGETS, custom_role_target
-from .daily_reward import _daily_reward_text
 from .group_game import (
+    GROUP_GAME_RESET_WORDS,
     group_game_raw,
     save_group_game,
     normalise_game_label,
-    GROUP_GAME_RESET_WORDS,
 )
+from .daily_reward import _daily_reward_text
+from .custom_targets import CUSTOM_ROLE_TARGETS, custom_role_target
 
 
 def _build_text(role: RoleCandidate, mode: str = 'wife', user_id: str = '') -> str:
@@ -216,8 +217,10 @@ def _stamp_display_name(raw_record: RoleRecordValue, display_name: str) -> RoleR
 
 
 async def _wife_list_items(ev: Event, mode: str = 'wife') -> tuple[str, list[tuple[int, str, str]]]:
-    bucket = 'husbands' if mode == 'husband' else 'wives'
-    title = '老公' if mode == 'husband' else '老婆'
+    # 桶名与展示名一律取自类型元数据：老公按游戏分池后，写死 'husbands' 会让
+    # 「异环老公列表」去读鸣潮老公的记录，两类条目互相串台。
+    bucket = _daily_bucket_name(mode)
+    title = _daily_item_title(mode)
     # 群成员查询可能访问数据库或平台适配器而产生阻塞，必须置于每日记录锁之外：
     # 若在临界区内等待，同群其它用户的抽取会被一并阻塞。
     group_display_names = await load_group_names(ev)
@@ -625,7 +628,9 @@ def _assignment_role_name(ev: Event, target_user_id: str) -> str:
     for prefix in ('给', '把', '将', '为'):
         if text.startswith(prefix):
             text = text[len(prefix) :].strip()
-    for word in ('分配老婆', '分配今日老婆', '分配老公', '分配今日老公', '分配', '老婆', '老公'):
+    # 长词先剥：`分配异环老公` 若先被 `分配` 拆掉，剩下的「异环老公」会被当成角色名，
+    # 于是无论用户写哪个游戏都查不到角色。
+    for word in sorted(_ALL_ASSIGN_WORDS, key=len, reverse=True):
         text = text.replace(word, ' ')
     return re.sub(r'\s+', ' ', text).strip()
 
@@ -644,10 +649,13 @@ def _find_assignable_wife(candidates: tuple[RoleCandidate, ...], role_name: str)
 def _assign_words(target_key: str) -> tuple[str, ...]:
     """该目标的「分配」指令词。鸣潮保留无前缀的老写法，其余按展示名生成。
 
-    不带游戏名时仍按鸣潮：老用户敲了半年的「分配老婆」不能因为新增多游戏支持而失效。
+    不带游戏名时仍按鸣潮：老用户敲了半年的「分配老婆」「分配老公」不能因为新增
+    多游戏支持而失效。老公与老婆各自一套词，避免「分配老公」被解释成鸣潮老婆。
     """
     if target_key == 'wife':
         return ('分配老婆', '分配今日老婆', '分配鸣潮老婆', '分配今日鸣潮老婆')
+    if target_key == 'husband':
+        return ('分配老公', '分配今日老公', '分配鸣潮老公', '分配今日鸣潮老公')
     title = custom_role_target(target_key).title
     return (f'分配{title}', f'分配今日{title}')
 
@@ -657,9 +665,13 @@ def _split_assign_game(role_name: str, target: str) -> tuple[str, str]:
 
     两种写法都要能用：`分配终末地老婆 @对方 莱万汀`（命令词已指明游戏）与
     `分配老婆 终末地 莱万汀`（游戏名落在参数里）。后者若当角色名去查，永远查不到。
+
+    只在**同性别**的目标里找：`分配老公 异环 忌炎` 应落到异环老公池，而不是被
+    异环老婆的目标截走——两类池子的角色与图堆互不相通。
     """
+    suffix = custom_role_target(target).head_suffix
     for item in CUSTOM_ROLE_TARGETS.values():
-        if not item.keyword:
+        if not item.keyword or item.head_suffix != suffix:
             continue
         if role_name.startswith(item.keyword):
             rest = role_name[len(item.keyword) :].lstrip(' 的')
@@ -669,7 +681,7 @@ def _split_assign_game(role_name: str, target: str) -> tuple[str, str]:
 
 
 async def _send_assign_wife(bot: Bot, ev: Event, target: str = 'wife') -> None:
-    logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 发起分配老婆命令({target})')
+    logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 发起分配命令({target})')
 
     target_user_id = _get_event_target_user_id(ev)
     if not target_user_id:
@@ -721,53 +733,16 @@ async def _send_assign_wife(bot: Bot, ev: Event, target: str = 'wife') -> None:
     )
 
 
-async def _send_assign_husband(bot: Bot, ev: Event) -> None:
-    logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 发起分配老公命令')
+async def _send_assign_husband(bot: Bot, ev: Event, target: str = 'husband') -> None:
+    """分配老公：先按总开关短路，再交给通用的按目标分配流程。
+
+    老公按游戏分池后，各池的取候选、落桶与文案都与老婆一致，唯一差别是「总开关」：
+    关掉「启用今日老公」时所有游戏的老公命令都不该生效，故在这里先判一次。
+    """
+    logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 发起分配老公命令({target})')
     if not _husband_available():
         return
-
-    target_user_id = _get_event_target_user_id(ev)
-    if not target_user_id:
-        return await _safe_send(bot, '要分配给谁？用法：分配老公 @对方 角色名')
-
-    role_name = _assignment_role_name(ev, str(target_user_id))
-    if not role_name:
-        return await _safe_send(bot, '要分配哪个老公？用法：分配老公 @对方 角色名')
-
-    candidates, error = await _load_candidates('husband')
-    if error or not candidates:
-        return await _safe_send(bot, error or '没有找到可用角色。')
-
-    candidates = _filter_by_mode(candidates, 'husband')
-    role = _find_assignable_wife(candidates, role_name)
-    if role is None:
-        return await _safe_send(bot, f'未找到名为“{role_name}”的老公角色。')
-
-    record = _pick_role_record((role,), random)
-    if record is None:
-        logger.warning(f'{LOG_PREFIX} 主人分配老公未找到可用图片: {role.name}')
-        return await _safe_send(bot, f'未找到“{role.name}”可用的老公图片。')
-    image = record.image
-    target_key = str(target_user_id)
-
-    assigned_record = _record_to_dict(record, ev, target_key)
-    assigned_record['assigned_by'] = _user_key(ev)
-    assigned_record['assigned_by_name'] = name_from_event(ev)
-    async with _daily_context_lock(ev):
-        await _save_daily_records(ev, [('husbands', target_key, assigned_record)])
-
-    logger.info(
-        f'{LOG_PREFIX} 主人 {ev.user_id} 将老公 {role.name} 分配给 {target_key}, ids={role.role_ids} image={image}'
-    )
-    await _send_role_image(
-        bot,
-        role,
-        image,
-        f'已把今天的老公{role.name}分配给对方。',
-        target_key,
-        ev.group_id is not None,
-        kind='husband',
-    )
+    await _send_assign_wife(bot, ev, target)
 
 
 async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
@@ -1135,8 +1110,8 @@ async def daily_normal_wife_list(bot: Bot, ev: Event) -> None:
 )
 async def daily_wife_list(bot: Bot, ev: Event) -> None:
     # 列表内容是「本群每个人今天抽到的老婆」，属于群维度记录，不按作品拆分；
-    # 因此这里刻意不传 mode：传 _default_wife_mode() 只会把 'nte' 之类的值当成
-    # wives 桶（只有 'husband' 会切桶），结果与不传完全相同，却让人误以为列表会按游戏过滤。
+    # 因此这里刻意不传 mode：所有老婆模式共用 wives 桶，传 _default_wife_mode()
+    # 只会让人误以为列表会按游戏过滤（老公的列表则由「X老公列表」各自读取自己的桶）。
     await _send_wife_list(bot, ev)
 
 
@@ -1331,30 +1306,45 @@ group_game_sv.on_fullmatch(
 )(group_wife_game_set)
 
 
-# 分配指令的全部写法：不带游戏名的老写法排前面，其余由各目标生成。
-# 全部挂在同一个处理器上，靠 `ev.command`（core 记录的实际命中的命令词）反查目标，
+# 分配指令的全部写法：老婆与老公各自一套，分别挂在两个服务上。
+# 全部挂在单一处理器上，靠 `ev.command`（core 记录的实际命中的命令词）反查目标，
 # 而不是为每个目标各注册一份闭包——闭包注册无法被兼容清单脚本静态识别，
 # 清单会以为「分配老婆」这些指令消失了，兼容性守卫随之失效。
-_ASSIGN_WORDS: tuple[str, ...] = tuple(
-    dict.fromkeys(
-        word
-        for target in CUSTOM_ROLE_TARGETS.values()
-        if target.key != 'husband'
-        for word in _assign_words(target.key)
+def _assign_words_for(suffix: str) -> tuple[str, ...]:
+    """按称呼（老婆/老公）汇总各目标的分配指令词，去重并保持目标表顺序。"""
+    return tuple(
+        dict.fromkeys(
+            word
+            for target in CUSTOM_ROLE_TARGETS.values()
+            if target.head_suffix == suffix
+            for word in _assign_words(target.key)
+        )
     )
-)
+
+
+_ASSIGN_WORDS: tuple[str, ...] = _assign_words_for('老婆')
+_HUSBAND_ASSIGN_WORDS: tuple[str, ...] = _assign_words_for('老公')
+# 解析分配参数时要剥掉全部指令词（含老公的），否则「分配异环老公 @某人 忌炎」里的
+# 「分配」与「异环老公」会被当成角色名的一部分，永远查不到。
+_ALL_ASSIGN_WORDS: tuple[str, ...] = tuple(dict.fromkeys(_ASSIGN_WORDS + _HUSBAND_ASSIGN_WORDS))
 
 
 def _assign_target_from_command(command: str, fallback: str = 'wife') -> str:
     """由命中的命令词反查目标：`分配终末地老婆` → endfield。
 
-    命令词里不含游戏名时（`分配老婆`/`分配今日老婆`）回落到鸣潮，保持老行为。
+    按「游戏名 + 称呼」整体匹配并取最长命中：只比游戏名时，`分配异环老公` 会被
+    异环老婆的目标截走（两者都含「异环」），结果去老婆池里找一个男角色。
+    命令词里不含游戏名时（`分配老婆`/`分配老公`）回落到调用方给的缺省目标。
     """
     text = str(command or '')
+    matched: tuple[int, str] | None = None
     for item in CUSTOM_ROLE_TARGETS.values():
-        if item.keyword and item.keyword in text:
-            return item.key
-    return fallback
+        if not item.keyword:
+            continue
+        head = f'{item.keyword}{item.head_suffix}'
+        if head in text and (matched is None or len(head) > matched[0]):
+            matched = (len(head), item.key)
+    return matched[1] if matched else fallback
 
 
 @assign_wife_sv.on_prefix(
@@ -1389,92 +1379,116 @@ async def assign_wife_usage(bot: Bot, ev: Event) -> None:
 
 
 @assign_husband_sv.on_prefix(
-    ('分配老公', '分配今日老公'),
+    _HUSBAND_ASSIGN_WORDS,
     block=True,
     to_ai="""为指定用户分配今日老公。
-    当管理员或用户说“给某人分配老公”“分配今日老公 @某人 角色名”时调用。
+    当管理员或用户说“给某人分配老公”“分配今日老公 @某人 角色名”“分配异环老公 @某人 角色名”时调用。
+    带游戏名的写法只从该游戏的老公池里取角色；不带时按鸣潮。
     Args:
         text: 分配参数，通常包含目标用户和老公名，例如“@用户 忌炎”。
     """,
-    covers=['机器人主人为指定用户分配今日老公（含角色名）'],
+    covers=['机器人主人为指定用户分配今日老公（含角色名，支持按游戏分配）'],
     aliases=['今日老婆·分配老公'],
 )
 async def assign_husband(bot: Bot, ev: Event) -> None:
-    await _send_assign_husband(bot, ev)
+    await _send_assign_husband(bot, ev, _assign_target_from_command(getattr(ev, 'command', ''), 'husband'))
 
 
 @assign_husband_sv.on_fullmatch(
-    ('分配老公', '分配今日老公'),
+    _HUSBAND_ASSIGN_WORDS,
     block=True,
     to_ai="""显示分配今日老公的用法。
     当用户只说“分配老公”但没有提供目标或角色名时调用。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['「分配老公」的用法说明'],
+    covers=['「分配老公」的用法说明（含按游戏分配）'],
     aliases=['今日老婆·分配老公用法'],
 )
 async def assign_husband_usage(bot: Bot, ev: Event) -> None:
-    await _send_assign_husband(bot, ev)
+    await _send_assign_husband(bot, ev, _assign_target_from_command(getattr(ev, 'command', ''), 'husband'))
+
+
+def _husband_words(template: str, legacy: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """按「每个游戏一个老公」生成指令词；鸣潮额外补上历史无前缀写法。
+
+    template 里的 `{title}` 取目标展示名（鸣潮老公/异环老公/…），因此新增一个游戏
+    只要在 CUSTOM_ROLE_TARGETS 里登记，命令就自动出现，不必再手抄一遍。
+    """
+    words = [template.format(title=custom_role_target(kind).title) for kind in DAILY_HUSBAND_KINDS]
+    return tuple(dict.fromkeys((*legacy, *words)))
+
+
+# 「今日老公」的全部写法：鸣潮的「今日老公」是历史命令，必须排在最前面。
+_HUSBAND_DAILY_WORDS = _husband_words('今日{title}', ('今日老公',))
+# 列表命令：`老公列表` 是鸣潮的历史写法。两种语序都登记，去重后再交给触发器，
+# 重复词会被 core 当成两条独立触发器，命中后是否只响应一次取决于平台实现。
+_HUSBAND_LIST_WORDS = tuple(
+    dict.fromkeys(_husband_words('{title}列表', ('老公列表', '查看老公列表')) + _husband_words('查看{title}列表'))
+)
 
 
 @specify_wife_sv.on_prefix(
-    '今日老公',
+    _HUSBAND_DAILY_WORDS,
     block=True,
-    to_ai="""为当前用户指定今天的老公角色。
+    to_ai="""为当前用户指定今天的某游戏老公。
     仅当用户明确指定了老公角色名时调用；随机抽取请调用 daily_husband_full，查看列表请调用 daily_husband_list。
+    带游戏名的写法（今日异环老公 等）只从该游戏的老公池里取角色。
     Args:
         text: 指定的老公角色名；需具备「今日老婆-指定老婆」服务权限（默认主人）。
     """,
-    covers=['按角色名指定当前用户的今日老公（需指定老婆服务权限）'],
+    covers=['按角色名指定当前用户的今日老公（需指定老婆服务权限，支持按游戏指定）'],
     aliases=['今日老婆·指定老公'],
 )
 async def daily_husband_prefix(bot: Bot, ev: Event) -> None:
     if not _husband_available():
         return
+    mode = _assign_target_from_command(getattr(ev, 'command', ''), 'husband')
     specified_name = str(ev.text or '').strip()
     if specified_name == '列表':
-        return await _send_wife_list(bot, ev, mode='husband')
+        return await _send_wife_list(bot, ev, mode=mode)
     if specified_name == '离婚':
         # 同 daily_wife_prefix：本 prefix 会先于 divorce_sv 命中「今日老公离婚」并中断后续
-        from .divorce import divorce_husband
+        from .divorce import _send_divorce
 
-        return await divorce_husband(bot, ev)
-    await _send_daily_wife(bot, ev, mode='husband', specified_name=specified_name)
+        return await _send_divorce(bot, ev, mode)
+    await _send_daily_wife(bot, ev, mode=mode, specified_name=specified_name)
 
 
 @daily_husband_sv.on_fullmatch(
-    '今日老公',
+    _HUSBAND_DAILY_WORDS,
     block=True,
     to_ai="""随机抽取当前用户今天的老公。
-    当用户说“今日老公”“我今天老公是谁”且没有指定角色名时调用。
+    当用户说“今日老公”“今日异环老公”“我今天老公是谁”且没有指定角色名时调用。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['鸣潮男性角色每日随机抽取，返回角色名与立绘'],
+    covers=['按游戏抽取男角色（鸣潮/异环/战双/终末地/白银之城各自一个池）'],
     aliases=['今日老婆·抽老公', '今日老婆·今日老公'],
 )
 async def daily_husband_full(bot: Bot, ev: Event) -> None:
     if not _husband_available():
         return
-    await _send_daily_wife(bot, ev, mode='husband', specified_name='')
+    await _send_daily_wife(
+        bot, ev, mode=_assign_target_from_command(getattr(ev, 'command', ''), 'husband'), specified_name=''
+    )
 
 
 @husband_list_sv.on_fullmatch(
-    ('老公列表', '查看老公列表'),
+    _HUSBAND_LIST_WORDS,
     block=True,
     to_ai="""查看可抽取的老公角色列表。
-    当用户询问“老公列表”“有哪些老公可以抽”时调用。
+    当用户询问“老公列表”“异环老公列表”“有哪些老公可以抽”时调用。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['鸣潮可抽取男性角色名单与今日已抽取记录'],
+    covers=['按游戏查看可抽取的男角色名单与今日已抽取记录'],
     aliases=['今日老婆·老公列表', '今日老婆·可抽老公'],
 )
 async def daily_husband_list(bot: Bot, ev: Event) -> None:
     if not _husband_available():
         return
-    await _send_wife_list(bot, ev, mode='husband')
+    await _send_wife_list(bot, ev, mode=_assign_target_from_command(getattr(ev, 'command', ''), 'husband'))
 
 
 @marry_member_sv.on_fullmatch(

@@ -499,7 +499,11 @@ async def _load_wuwa_candidates_uncached(mode: str = 'wife') -> tuple[tuple[Role
         CANDIDATE_CACHE[cache_key] = (now, candidates)
         return candidates, None
 
-    custom_candidates = await run_blocking(_load_custom_upload_candidates) if role_mode == 'wife' else ()
+    # 用户上传的候选对所有带自定义图堆的目标都要并入：鸣潮老公的男角色几乎全靠它，
+    # 早先只对 wife 生效，导致 gallery 模式下「上传老公图片」传的图一张也抽不到。
+    # 这里的 role_mode 只可能是走鸣潮图库的几种（wife / husband 及其回落），
+    # 未登记的目标会拿到空表，多传一次没有副作用。
+    custom_candidates = await run_blocking(_load_custom_upload_candidates, role_mode)
     try:
         role_map = _load_mode_role_map(role_mode)
         if not role_map and not custom_candidates:
@@ -616,8 +620,17 @@ async def _load_nte_candidates() -> tuple[tuple[RoleCandidate, ...] | None, str 
             _CANDIDATE_INFLIGHT.pop(cache_key, None)
 
 
-# 没有官方图源、候选池完全由用户上传构成的抽取模式（终末地 / 白银之城）
-_CUSTOM_ONLY_ROLE_MODES = ('endfield', 'silver')
+# 没有官方图源、候选池完全由用户上传构成的抽取模式。
+# 异环/战双/终末地/白银之城的老公都属于这一类：男角色素材由用户按游戏分池上传，
+# 不并入对应作品的老婆池（那会把男角色混进老婆候选里）。
+_CUSTOM_ONLY_ROLE_MODES = (
+    'endfield',
+    'silver',
+    'nte_husband',
+    'pgr_husband',
+    'endfield_husband',
+    'silver_husband',
+)
 
 
 async def _load_candidates(mode: str = 'wife') -> tuple[tuple[RoleCandidate, ...] | None, str | None]:

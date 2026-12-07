@@ -12,7 +12,7 @@ from datetime import tzinfo, datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
 from .payloads import ConfigValue
-from .kind_metadata import DailyKindMetadata, daily_kind_metadata
+from .kind_metadata import DAILY_HUSBAND_KINDS as DAILY_HUSBAND_KINDS, DailyKindMetadata, daily_kind_metadata
 from ..official_gallery import DEFAULT_GALLERY_BASE_URL
 from ..daily_wife_config import DailyWifeConfig
 
@@ -442,4 +442,20 @@ DAILY_WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
 
 # 参与每日记录清理与状态聚合的完整功能集合。此处为显式枚举而非动态推导，
 # 因为新功能若未登记便不会进入清理范围，会造成记录无界增长。
-ALL_DAILY_RECORD_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver', 'husband', 'loli', 'shota', 'normal')
+# 老公按游戏分池后，每个池子都是独立桶，统一由 DAILY_HUSBAND_KINDS 展开——
+# 新增一个游戏只要在 kind_metadata 的 HUSBAND_GAME_MODES 里登记即可。
+ALL_DAILY_RECORD_KINDS = (
+    'wife',
+    'nte',
+    'pgr',
+    'endfield',
+    'silver',
+    'husband',
+    'nte_husband',
+    'pgr_husband',
+    'endfield_husband',
+    'silver_husband',
+    'loli',
+    'shota',
+    'normal',
+)

@@ -7,13 +7,17 @@
   已有素材照常生效；
 - 其余目标按 `custom_role_map_<key>.json` / `custom_role_pile_<key>` 命名。
 
-**老公也是一个目标**：他不是游戏，而是与「今日老公」对应的性别池，因此没有游戏前缀、
-称呼为「老公」（`上传老公图片`）。他的素材同样独占一份表与图堆，混进鸣潮老婆的自定义
-图堆会让同名角色在两个池子里互相串图。
+**老公也按游戏分目标**：每个游戏的男角色独占一份表与图堆，`上传异环老公图片` 只会写进
+异环老公的池子，不会与鸣潮老公混在一起。「今日老公」这个不带游戏名的老写法仍指向鸣潮，
+老用户升级后习惯不变。鸣潮老公沿用历史文件名（`custom_role_map_husband.json` /
+`custom_role_pile_husband`），其余按 `custom_role_map_<key>.json` /
+`custom_role_pile_<key>` 命名。
 
-**战双不在本表内**：它早已有自己的图库目录（`data/TodayWaifu/pgr_wife/<角色名>`）与上传
+**战双不在本表的「老婆」目标内**：它早已有自己的图库目录（`data/TodayWaifu/pgr_wife/<角色名>`）与上传
 命令「上传战双老婆图片」。若再从本表生成一套同名上传命令，两条链路会争抢同一个指令词，
 且素材落到两套互不相认的目录里。战双的「建文件夹」由 `pgr.py` 在自己的目录下实现。
+战双**老公**则相反：它没有既有目录，男角色素材走本表（`custom_role_pile_pgr_husband`），
+与战双老婆的图库完全分开。
 
 指令词也在此集中生成，避免几套命令手写后出现「创建异环老婆」与「创建老婆」互相遮蔽
 （前缀匹配是 startsWith，短词必须不能是长词的前缀，这里的两个词序互相错开正是为此）。
@@ -155,18 +159,61 @@ CUSTOM_ROLE_TARGETS: dict[str, CustomRoleTarget] = {
         map_name='custom_role_map_silver.json',
         pile_name='custom_role_pile_silver',
     ),
-    # 老公：需求是「像上传老婆图一样上传男角色，再抽今日老公」。
-    # 他不属于某个游戏（今日老公是跨作品的单一池），故 keyword 为空、head 为「老公」，
-    # 得到「上传老公图片 忌炎」「查看老公图片 忌炎」这类命令；数据也独占一份表与图堆，
-    # 混进 custom_role_pile 会让同名角色在两个池子里互相串图。
+    # 老公：需求是「像上传老婆图一样上传男角色，再抽今日老公」，且每个游戏各自独立。
+    # 鸣潮老公沿用历史文件名与无前缀老指令（`上传老公图片`），升级后老素材与习惯都不失效。
     'husband': CustomRoleTarget(
         key='husband',
-        game='',
-        title='老公',
-        keyword='',
+        game='鸣潮',
+        title='鸣潮老公',
+        keyword='鸣潮',
         head_suffix='老公',
         map_name='custom_role_map_husband.json',
         pile_name='custom_role_pile_husband',
+        legacy_commands={
+            'create': ('创建老公', '老公创建'),
+            'upload': ('上传老公图片', '老公上传图片'),
+            'list': ('查看老公图片', '老公图片'),
+            'delete_image': ('删除老公图片', '老公删除图片', '老公删图片'),
+            'confirm': ('确认删除老公', '老公删除确认'),
+            'cancel': ('取消删除老公', '老公删除取消'),
+            'delete_role_pattern': (r'^(?:删除老公|老公删除)(?!图片|确认|取消)(?P<role>.+)$',),
+        },
+    ),
+    'nte_husband': CustomRoleTarget(
+        key='nte_husband',
+        game='异环',
+        title='异环老公',
+        keyword='异环',
+        head_suffix='老公',
+        map_name='custom_role_map_nte_husband.json',
+        pile_name='custom_role_pile_nte_husband',
+    ),
+    'pgr_husband': CustomRoleTarget(
+        key='pgr_husband',
+        game='战双',
+        title='战双老公',
+        keyword='战双',
+        head_suffix='老公',
+        map_name='custom_role_map_pgr_husband.json',
+        pile_name='custom_role_pile_pgr_husband',
+    ),
+    'endfield_husband': CustomRoleTarget(
+        key='endfield_husband',
+        game='终末地',
+        title='终末地老公',
+        keyword='终末地',
+        head_suffix='老公',
+        map_name='custom_role_map_endfield_husband.json',
+        pile_name='custom_role_pile_endfield_husband',
+    ),
+    'silver_husband': CustomRoleTarget(
+        key='silver_husband',
+        game='白银之城',
+        title='白银之城老公',
+        keyword='白银之城',
+        head_suffix='老公',
+        map_name='custom_role_map_silver_husband.json',
+        pile_name='custom_role_pile_silver_husband',
     ),
 }
 
