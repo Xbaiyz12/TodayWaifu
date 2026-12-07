@@ -24,13 +24,17 @@ import tempfile
 import threading
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, features
 
-# 输出最长边上限沿用旧实现：超过 1920 无助于显示质量，却显著放大编码耗时与传输量；
-# 下限 640 用于兜底，避免极端阈值下边长被反复折半到不可读
-MAX_SIDE = 1920
+# 输出最长边上限：4K。旧值 1920 会把 8K 立绘砍到 1/4 边长（像素只剩 1/16），
+# 用户在手机上双指放大、或桌面端全屏看图时一眼就能看出糊；4K 足以覆盖 QQ 客户端与
+# 主流屏幕的完整呈现。下限 640 用于兜底，避免极端阈值下边长被反复折半到不可读。
+MAX_SIDE = 3840
 MIN_SIDE = 640
-QUALITIES = (85, 65, 45)
+# 质量档从高到低逐个尝试：先用高保真档，不达标才降一档。
+# 旧档 (85, 65, 45) 的问题是一步跨 20 个点——85 差一点达标就直接掉到 65，画质断崖；
+# 45 更是肉眼可见的涂抹感。收窄间隔后，多数图片停在 85/80，很少走到 72。
+QUALITIES = (90, 85, 80, 72)
 
 # 估算目标边长时预留的余量：体积与像素数并非严格线性，按等比例估算会略微高估可压缩幅度
 _SIZE_SAFETY = 0.9
@@ -41,10 +45,20 @@ _SHRINK_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_SHRINKS)
 
 SHRINK_CACHE_PREFIX = 'shrink_'
 
+# 压缩策略指纹：进缓存键。
+# 只按「内容哈希 + 阈值 + 格式」做键时，调整 MAX_SIDE / 质量档后旧条目仍然命中，
+# 等于新策略对已压过的图片完全不生效（用户会看到「参数改了但图还是糊的」）。
+# 把边长上限与质量档编进去，策略一变自动换一套键，旧条目自然失效。
+_POLICY_TAG = f'{MAX_SIDE}-{"_".join(str(q) for q in QUALITIES)}'
+
 
 def _output_format() -> str:
     # 优先 WebP：同等画质下体积更小，且保留 alpha 通道；不支持时才退回 JPEG
-    return 'WEBP' if 'WEBP' in Image.SAVE else 'JPEG'
+    #
+    # 必须用 features.check 判定编解码器，不能用 `'WEBP' in Image.SAVE`：Pillow 11 起
+    # 该注册表的键由大写格式名改成了小写扩展名，旧写法在新版上恒为 False，压缩会静默
+    # 退化成 JPEG——体积偏大，且 `_prepare` 会把透明区域合成白底（立绘边缘出现白边）。
+    return 'WEBP' if features.check('webp') else 'JPEG'
 
 
 def _prepare(opened: Image.Image, fmt: str) -> Image.Image:
@@ -116,9 +130,9 @@ def shrink_image_bytes(raw: bytes, limit: int) -> bytes:
 
 
 def shrink_cache_path(cache_root: Path, raw: bytes, limit: int) -> Path:
-    # 键包含内容哈希、阈值与输出格式：任一变化都代表不同的压缩结果，不可互相复用
+    # 键包含内容哈希、阈值、策略指纹与输出格式：任一变化都代表不同的压缩结果，不可互相复用
     digest = hashlib.sha256(raw).hexdigest()
-    return cache_root / f'{SHRINK_CACHE_PREFIX}{_output_format().lower()}_{limit}_{digest}'
+    return cache_root / f'{SHRINK_CACHE_PREFIX}{_output_format().lower()}_{_POLICY_TAG}_{limit}_{digest}'
 
 
 def _write_atomic(path: Path, data: bytes) -> None:

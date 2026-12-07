@@ -60,10 +60,10 @@ class ImageShrinkTests(unittest.TestCase):
 
         self.assertLessEqual(len(result), LIMIT)
         with Image.open(io.BytesIO(result)) as image:
-            # 格式与边长上限均属对外契约：WebP 决定发送端可接受的类型，1920 上限决定
-            # 传输量与编码耗时，二者任一放宽都会直接影响零点高峰的带宽与 CPU
+            # 格式与边长上限均属对外契约：WebP 决定发送端可接受的类型，3840（4K）上限
+            # 决定传输量与编码耗时——旧值 1920 会把 8K 立绘砍到 1/4 边长，肉眼可见地糊
             self.assertEqual(image.format, 'WEBP')
-            self.assertLessEqual(max(image.size), 1920)
+            self.assertLessEqual(max(image.size), 3840)
 
     def test_alpha_channel_is_kept(self) -> None:
         raw = _noise_png_rgba(2400)
@@ -132,6 +132,22 @@ class ShrinkCacheTests(unittest.TestCase):
             shrink.shrink_cache_path(root, raw, LIMIT),
             shrink.shrink_cache_path(root, raw, LIMIT * 2),
         )
+
+    def test_policy_change_uses_different_cache_entry(self) -> None:
+        raw = b'x' * 10
+        root = Path('cache')
+        # 策略指纹（边长上限 + 质量档）必须落在键里：否则调高分辨率后同一张图仍会命中
+        # 旧的 1920 条目，「改了参数但图还是糊的」
+        path = shrink.shrink_cache_path(root, raw, LIMIT)
+        self.assertIn(shrink._POLICY_TAG, path.name)
+
+        original = shrink._POLICY_TAG
+        try:
+            shrink._POLICY_TAG = 'other-policy'
+            changed = shrink.shrink_cache_path(root, raw, LIMIT)
+        finally:
+            shrink._POLICY_TAG = original
+        self.assertNotEqual(path, changed)
 
     def test_uncompressible_payload_is_not_written(self) -> None:
         raw = b'not an image at all' * 200000
