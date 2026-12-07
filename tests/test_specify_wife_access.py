@@ -151,6 +151,12 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
             'random': Mock(),
             '_get_event_target_user_id': lambda ev: '30002',
             '_assignment_role_name': lambda ev, target: '今汐',
+            # 分配已按游戏拆词：这里桩成鸣潮，验证的是「SV 放行后处理器不再内部拦截」
+            '_assign_words': lambda key: ('分配老婆', '分配今日老婆'),
+            '_split_assign_game': lambda name, target: (target, name),
+            'custom_role_target': lambda key: SimpleNamespace(key=key, title='鸣潮老婆', keyword='鸣潮'),
+            '_daily_kind_metadata': lambda key: SimpleNamespace(title='老婆', bucket='wives'),
+            '_daily_bucket_name': lambda mode: 'wives',
             '_load_candidates': AsyncMock(return_value=((role,), None)),
             '_filter_by_mode': lambda candidates, mode: candidates,
             '_find_assignable_wife': lambda candidates, name: role,

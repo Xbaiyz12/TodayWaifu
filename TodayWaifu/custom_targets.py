@@ -7,6 +7,10 @@
   已有素材照常生效；
 - 其余目标按 `custom_role_map_<key>.json` / `custom_role_pile_<key>` 命名。
 
+**老公也是一个目标**：他不是游戏，而是与「今日老公」对应的性别池，因此没有游戏前缀、
+称呼为「老公」（`上传老公图片`）。他的素材同样独占一份表与图堆，混进鸣潮老婆的自定义
+图堆会让同名角色在两个池子里互相串图。
+
 **战双不在本表内**：它早已有自己的图库目录（`data/TodayWaifu/pgr_wife/<角色名>`）与上传
 命令「上传战双老婆图片」。若再从本表生成一套同名上传命令，两条链路会争抢同一个指令词，
 且素材落到两套互不相认的目录里。战双的「建文件夹」由 `pgr.py` 在自己的目录下实现。
@@ -27,12 +31,16 @@ class CustomRoleTarget:
     key: str
     # 游戏名，仅用于提示文案
     game: str
-    # 展示名：鸣潮老婆 / 异环老婆 / 终末地老婆 …
+    # 展示名：鸣潮老婆 / 异环老婆 / 终末地老婆 …（老公目标为「老公」）
     title: str
-    # 指令关键词：每个游戏都带前缀，鸣潮为「鸣潮」
+    # 指令关键词：每个游戏都带前缀，鸣潮为「鸣潮」；老公目标没有游戏前缀
     keyword: str
     map_name: str
     pile_name: str
+    # 指令词里的称呼后缀：游戏目标是「老婆」，老公目标是「老公」。
+    # 单独成字段而不是在 _build_commands 里拼死「老婆」，否则「上传老公图片」只能靠
+    # 另写一套指令词，两套词很容易互相遮蔽。
+    head_suffix: str = '老婆'
     # 旧版命令词（无游戏前缀）：只给鸣潮登记，升级后老用户的习惯不能突然失效。
     # 这些词与新词语义完全等价，注册时一并绑定，帮助文档只展示新词。
     legacy_commands: dict[str, tuple[str, ...]] = field(default_factory=dict)
@@ -41,7 +49,7 @@ class CustomRoleTarget:
 
     def __post_init__(self) -> None:
         # frozen dataclass 需用 object.__setattr__ 赋值
-        base = _build_commands(self.keyword)
+        base = _build_commands(self.keyword, self.head_suffix)
         # 新词在前、旧词在后：注册顺序决定不了匹配结果（前缀匹配是精确前缀判断），
         # 但提示与排查时看第一个词就是推荐写法
         merged = {
@@ -80,14 +88,15 @@ class CustomRoleTarget:
         return self.commands['delete_role_pattern']
 
 
-def _build_commands(keyword: str) -> dict[str, tuple[str, ...]]:
+def _build_commands(keyword: str, head_suffix: str = '老婆') -> dict[str, tuple[str, ...]]:
     """按关键词生成七组指令词。
 
-    `keyword` 是游戏名（鸣潮/异环/终末地/白银之城），命令在「创建/上传/查看/删除」与「老婆」
-    之间插入该名字，例如「创建鸣潮老婆」「上传终末地老婆图片」。鸣潮最初不带前缀，
-    改名为带前缀后由 `legacy_commands` 续上旧词，故这里不再为空串留分支。
+    `keyword` 是游戏名（鸣潮/异环/终末地/白银之城），命令在「创建/上传/查看/删除」与称呼
+    之间插入该名字，例如「创建终末地老婆」「上传终末地老婆图片」。老公目标没有游戏前缀，
+    keyword 为空、head_suffix 为「老公」，得到「创建老公」「上传老公图片」。
+    鸣潮最初不带前缀，改名为带前缀后由 `legacy_commands` 续上旧词。
     """
-    head = f'{keyword}老婆'
+    head = f'{keyword}{head_suffix}'
     return {
         'create': (f'创建{head}', f'{head}创建'),
         'upload': (f'上传{head}图片', f'{head}上传图片'),
@@ -145,6 +154,19 @@ CUSTOM_ROLE_TARGETS: dict[str, CustomRoleTarget] = {
         keyword='白银之城',
         map_name='custom_role_map_silver.json',
         pile_name='custom_role_pile_silver',
+    ),
+    # 老公：需求是「像上传老婆图一样上传男角色，再抽今日老公」。
+    # 他不属于某个游戏（今日老公是跨作品的单一池），故 keyword 为空、head 为「老公」，
+    # 得到「上传老公图片 忌炎」「查看老公图片 忌炎」这类命令；数据也独占一份表与图堆，
+    # 混进 custom_role_pile 会让同名角色在两个池子里互相串图。
+    'husband': CustomRoleTarget(
+        key='husband',
+        game='',
+        title='老公',
+        keyword='',
+        head_suffix='老公',
+        map_name='custom_role_map_husband.json',
+        pile_name='custom_role_pile_husband',
     ),
 }
 

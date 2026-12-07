@@ -35,12 +35,29 @@ class CustomRoleTargetTableTests(unittest.TestCase):
         targets = _load_targets()
         # 顺序即命令注册顺序，也决定了帮助图的展示顺序。
         # 战双刻意不在表内：它已有自己的图库目录与上传命令，再生成一套同名命令会互相争抢。
-        self.assertEqual(tuple(targets.CUSTOM_ROLE_TARGETS), ('wife', 'nte', 'endfield', 'silver'))
+        # husband 是「今日老公」的性别池，不是游戏，故排在所有游戏之后。
+        self.assertEqual(tuple(targets.CUSTOM_ROLE_TARGETS), ('wife', 'nte', 'endfield', 'silver', 'husband'))
         self.assertEqual(
             [targets.custom_role_target(key).game for key in targets.CUSTOM_ROLE_TARGETS],
-            ['鸣潮', '异环', '终末地', '白银之城'],
+            ['鸣潮', '异环', '终末地', '白银之城', ''],
         )
         self.assertNotIn('pgr', targets.CUSTOM_ROLE_TARGETS)
+
+    def test_husband_target_uses_male_wording_and_own_store(self) -> None:
+        targets = _load_targets()
+        husband = targets.custom_role_target('husband')
+        # 老公目标没有游戏前缀，称呼是「老公」：命令必须是「上传老公图片」而不是「上传老婆图片」
+        self.assertEqual(husband.keyword, '')
+        self.assertEqual(husband.head_suffix, '老公')
+        self.assertEqual(husband.create_words[:2], ('创建老公', '老公创建'))
+        self.assertEqual(husband.upload_words[:2], ('上传老公图片', '老公上传图片'))
+        # 独立表与图堆：混进 custom_role_pile 会让同名角色（如「忌炎」）在两个池子里串图
+        self.assertEqual(husband.map_name, 'custom_role_map_husband.json')
+        self.assertEqual(husband.pile_name, 'custom_role_pile_husband')
+        # 删除整角色的正则同样要排除「图片/确认/取消」，否则「删除老公图片」会被整角色命令吃掉
+        for pattern in husband.delete_role_patterns:
+            for word in ('图片', '确认', '取消'):
+                self.assertIn(word, pattern)
 
     def test_wuwa_keeps_legacy_names_and_commands(self) -> None:
         targets = _load_targets()
@@ -60,6 +77,12 @@ class CustomRoleTargetTableTests(unittest.TestCase):
     def test_every_target_keyword_is_a_game_name(self) -> None:
         targets = _load_targets()
         for item in targets.CUSTOM_ROLE_TARGETS.values():
+            if item.key == 'husband':
+                # 老公不属于某个游戏：keyword 为空是设计值，称呼由 head_suffix 提供
+                self.assertEqual(item.keyword, '')
+                self.assertIn(item.head_suffix, item.create_words[0])
+                self.assertIn(item.head_suffix, item.title)
+                continue
             # keyword 进的是指令词与提示文案，空串会让命令退回无前缀的旧形态
             self.assertTrue(item.keyword, item.key)
             self.assertIn(item.keyword, item.create_words[0])

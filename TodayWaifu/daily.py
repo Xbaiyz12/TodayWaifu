@@ -88,6 +88,7 @@ from .shared import (
     _send_marry_member_result_image,
 )
 from .constants import _cfg_int
+from .custom_targets import CUSTOM_ROLE_TARGETS, custom_role_target
 from .daily_reward import _daily_reward_text
 from .group_game import (
     group_game_raw,
@@ -640,50 +641,83 @@ def _find_assignable_wife(candidates: tuple[RoleCandidate, ...], role_name: str)
     return None
 
 
-async def _send_assign_wife(bot: Bot, ev: Event) -> None:
-    logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 发起分配老婆命令')
+def _assign_words(target_key: str) -> tuple[str, ...]:
+    """该目标的「分配」指令词。鸣潮保留无前缀的老写法，其余按展示名生成。
+
+    不带游戏名时仍按鸣潮：老用户敲了半年的「分配老婆」不能因为新增多游戏支持而失效。
+    """
+    if target_key == 'wife':
+        return ('分配老婆', '分配今日老婆', '分配鸣潮老婆', '分配今日鸣潮老婆')
+    title = custom_role_target(target_key).title
+    return (f'分配{title}', f'分配今日{title}')
+
+
+def _split_assign_game(role_name: str, target: str) -> tuple[str, str]:
+    """角色名前带游戏名时以它为准。
+
+    两种写法都要能用：`分配终末地老婆 @对方 莱万汀`（命令词已指明游戏）与
+    `分配老婆 终末地 莱万汀`（游戏名落在参数里）。后者若当角色名去查，永远查不到。
+    """
+    for item in CUSTOM_ROLE_TARGETS.values():
+        if not item.keyword:
+            continue
+        if role_name.startswith(item.keyword):
+            rest = role_name[len(item.keyword) :].lstrip(' 的')
+            if rest:
+                return item.key, rest
+    return target, role_name
+
+
+async def _send_assign_wife(bot: Bot, ev: Event, target: str = 'wife') -> None:
+    logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 发起分配老婆命令({target})')
 
     target_user_id = _get_event_target_user_id(ev)
     if not target_user_id:
-        return await _safe_send(bot, '要分配给谁？用法：分配老婆 @对方 角色名')
+        return await _safe_send(bot, f'要分配给谁？用法：{_assign_words(target)[0]} @对方 角色名')
 
     role_name = _assignment_role_name(ev, str(target_user_id))
+    # 游戏名可能写在参数里（「分配老婆 终末地 莱万汀」），也可能由命令词指定
+    target, role_name = _split_assign_game(role_name, target)
+    kind_title = _daily_kind_metadata(target).title
     if not role_name:
-        return await _safe_send(bot, '要分配哪个老婆？用法：分配老婆 @对方 角色名')
+        return await _safe_send(bot, f'要分配哪个{kind_title}？用法：{_assign_words(target)[0]} @对方 角色名')
 
-    candidates, error = await _load_candidates('wife')
+    candidates, error = await _load_candidates(target)
     if error or not candidates:
-        return await _safe_send(bot, error or '没有找到可用角色。')
+        return await _safe_send(bot, error or f'没有找到可用的{kind_title}角色。')
 
-    candidates = _filter_by_mode(candidates, 'wife')
+    candidates = _filter_by_mode(candidates, target)
     role = _find_assignable_wife(candidates, role_name)
     if role is None:
-        return await _safe_send(bot, f'未找到名为“{role_name}”的老婆角色。')
+        return await _safe_send(bot, f'未找到名为“{role_name}”的{kind_title}角色。')
 
     record = _pick_role_record((role,), random)
     if record is None:
-        logger.warning(f'{LOG_PREFIX} 主人分配老婆未找到可用图片: {role.name}')
-        return await _safe_send(bot, f'未找到“{role.name}”可用的老婆图片。')
+        logger.warning(f'{LOG_PREFIX} 主人分配{kind_title}未找到可用图片: {role.name}')
+        return await _safe_send(bot, f'未找到“{role.name}”可用的{kind_title}图片。')
     image = record.image
     target_key = str(target_user_id)
 
     assigned_record = _record_to_dict(record, ev, target_key)
     assigned_record['assigned_by'] = _user_key(ev)
     assigned_record['assigned_by_name'] = name_from_event(ev)
-    deletes = [('safe_wives', target_key)]
+    # safe_wives 是被抢后重抽的补偿桶，只有鸣潮老婆有这套机制；其它池子写进去也无从读取
+    deletes = [('safe_wives', target_key)] if target == 'wife' else []
     async with _daily_context_lock(ev):
-        await _save_daily_records(ev, [('wives', target_key, assigned_record)], deletes)
+        await _save_daily_records(ev, [(_daily_bucket_name(target), target_key, assigned_record)], deletes)
 
     logger.info(
-        f'{LOG_PREFIX} 主人 {ev.user_id} 将老婆 {role.name} 分配给 {target_key}, ids={role.role_ids} image={image}'
+        f'{LOG_PREFIX} 主人 {ev.user_id} 将{kind_title} {role.name} 分配给 {target_key}, '
+        f'ids={role.role_ids} image={image}'
     )
     await _send_role_image(
         bot,
         role,
         image,
-        f'已把今天的老婆{role.name}分配给对方。',
+        f'已把今天的{kind_title}{role.name}分配给对方。',
         target_key,
         ev.group_id is not None,
+        kind=target,
     )
 
 
@@ -1297,34 +1331,61 @@ group_game_sv.on_fullmatch(
 )(group_wife_game_set)
 
 
+# 分配指令的全部写法：不带游戏名的老写法排前面，其余由各目标生成。
+# 全部挂在同一个处理器上，靠 `ev.command`（core 记录的实际命中的命令词）反查目标，
+# 而不是为每个目标各注册一份闭包——闭包注册无法被兼容清单脚本静态识别，
+# 清单会以为「分配老婆」这些指令消失了，兼容性守卫随之失效。
+_ASSIGN_WORDS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        word
+        for target in CUSTOM_ROLE_TARGETS.values()
+        if target.key != 'husband'
+        for word in _assign_words(target.key)
+    )
+)
+
+
+def _assign_target_from_command(command: str, fallback: str = 'wife') -> str:
+    """由命中的命令词反查目标：`分配终末地老婆` → endfield。
+
+    命令词里不含游戏名时（`分配老婆`/`分配今日老婆`）回落到鸣潮，保持老行为。
+    """
+    text = str(command or '')
+    for item in CUSTOM_ROLE_TARGETS.values():
+        if item.keyword and item.keyword in text:
+            return item.key
+    return fallback
+
+
 @assign_wife_sv.on_prefix(
-    ('分配老婆', '分配今日老婆'),
+    _ASSIGN_WORDS,
     block=True,
     to_ai="""为指定用户分配今日老婆。
-    当管理员或用户说“给某人分配老婆”“分配今日老婆 @某人 角色名”时调用。
+    当管理员或用户说“给某人分配老婆”“分配今日老婆 @某人 角色名”“分配终末地老婆 @某人 角色名”时调用。
+    带游戏名的写法（鸣潮/异环/终末地/白银之城）只从该游戏的池子里取角色；不带时按鸣潮。
     Args:
-        text: 分配参数，通常包含目标用户和老婆名，例如“@用户 今汐”。
+        text: 分配参数，通常包含目标用户和角色名，例如“@用户 今汐”。
     """,
-    covers=['机器人主人为指定用户分配今日老婆（含角色名）'],
+    covers=['机器人主人为指定用户分配今日老婆（含角色名，支持按游戏分配）'],
     aliases=['今日老婆·分配老婆'],
 )
 async def assign_wife(bot: Bot, ev: Event) -> None:
-    await _send_assign_wife(bot, ev)
+    await _send_assign_wife(bot, ev, _assign_target_from_command(getattr(ev, 'command', '')))
 
 
 @assign_wife_sv.on_fullmatch(
-    ('分配老婆', '分配今日老婆'),
+    _ASSIGN_WORDS,
     block=True,
     to_ai="""显示分配今日老婆的用法。
-    当用户只说“分配老婆”但没有提供目标或角色名时调用。
+    当用户只说“分配老婆”“分配终末地老婆”但没有提供目标或角色名时调用。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['「分配老婆」的用法说明'],
+    covers=['「分配老婆」的用法说明（含按游戏分配）'],
     aliases=['今日老婆·分配老婆用法'],
 )
 async def assign_wife_usage(bot: Bot, ev: Event) -> None:
-    await _send_assign_wife(bot, ev)
+    await _send_assign_wife(bot, ev, _assign_target_from_command(getattr(ev, 'command', '')))
 
 
 @assign_husband_sv.on_prefix(
