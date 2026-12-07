@@ -39,16 +39,39 @@ def daily_points() -> int:
         return DAILY_WIFE_POINTS
 
 
+# 数据库层的写超时异常直接继承 Exception（既不是 OSError 也不是 RuntimeError），
+# 各调用点统一按 `except RuntimeError` 处理并把文案回给用户，因此这两路必须在此
+# 归一：否则异常冒到 SV 层会被 modify_func 吞成「命令无响应」，用户既没拿到结果
+# 也没有任何提示（扣费却可能已在后台提交）。
+_POINTS_ERRORS = (SQLAlchemyError, DatabaseWriteTimeout, WriteGateTimeout, OSError, ValueError)
+
+
 async def _get_balance(user_id: str, bot_id: str) -> int:
-    """查询用户积分余额，无记录时返回 0。"""
-    return await DailyWifePoints.get_points(user_id, bot_id)
+    """查询用户积分余额，无记录时返回 0；数据库异常转为 RuntimeError。
+
+    转成 RuntimeError 是有意的：调用点都写 `except RuntimeError` 并把消息发给用户，
+    保持这个约定才不会把「查不了」表现成「没反应」。
+    """
+    try:
+        return await DailyWifePoints.get_points(user_id, bot_id)
+    except _POINTS_ERRORS as exc:
+        logger.warning(f'{LOG_PREFIX} 查询积分失败 user={user_id}: {exc!r}')
+        raise RuntimeError('查询积分失败，请稍后再试') from exc
 
 
 async def _spend_points(user_id: str, bot_id: str, cost: int) -> bool:
-    """扣减积分，余额不足时返回 False。"""
+    """扣减积分，余额不足或写库失败时返回 False。
+
+    失败一律返回 False 而不是抛出：调用点会提示「兑换失败，稍后再试」，
+    与「余额不足」的用户体验一致，也不会出现「已扣费但命令异常」的半截状态。
+    """
     if cost <= 0:
         return True
-    return await DailyWifePoints.spend_points(user_id, bot_id, cost)
+    try:
+        return await DailyWifePoints.spend_points(user_id, bot_id, cost)
+    except _POINTS_ERRORS as exc:
+        logger.warning(f'{LOG_PREFIX} 扣减积分失败 user={user_id} cost={cost}: {exc!r}')
+        return False
 
 
 async def _add_points(user_id: str, bot_id: str, amount: int) -> bool:
@@ -59,7 +82,7 @@ async def _add_points(user_id: str, bot_id: str, amount: int) -> bool:
     """
     try:
         await DailyWifePoints.add_points(user_id, bot_id, amount)
-    except (SQLAlchemyError, DatabaseWriteTimeout, WriteGateTimeout, RuntimeError, OSError, ValueError) as exc:
+    except _POINTS_ERRORS + (RuntimeError,) as exc:
         logger.warning(f'{LOG_PREFIX} 积分变更失败 user={user_id} amount={amount}: {exc!r}')
         return False
     return True

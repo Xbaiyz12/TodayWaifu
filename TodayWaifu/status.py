@@ -15,8 +15,10 @@ from PIL import Image
 from gsuid_core.status.plugin_status import register_status
 
 from .shared import (
+    LOG_PREFIX,
     HELP_ICON_PATH,
     STATUS_MIN_RECOMPUTE_SECONDS,
+    logger,
     DailyWifeRecord,
     _today_key,
     _daily_bucket_name,
@@ -145,13 +147,23 @@ async def get_today_husband_count() -> int:
 
 # 注册发生在导入期：图标必须在进程启动阶段即可读，故此处直接解码并转 RGBA，
 # 让状态页注册所需的数据与格式要求一次性满足，避免运行期再处理图像。
-register_status(
-    Image.open(HELP_ICON_PATH).convert('RGBA'),
-    'TodayWaifu',
-    {
-        '今日老婆': get_today_wife_count,
-        '今日萝莉': get_today_loli_count,
-        '今日正太': get_today_shota_count,
-        '今日老公': get_today_husband_count,
-    },
-)
+#
+# 但图标缺失或损坏不得抛出：本模块由 __init__ 按序加载，导入期抛错会让其后注册的
+# 模块一并消失（等于半个插件不存在），代价远大于少一个状态页图标。help.py 对同一
+# 图标有一样的保护，这里此前是漏的。
+try:
+    with Image.open(HELP_ICON_PATH) as _icon:
+        _status_icon = _icon.convert('RGBA')
+except OSError as exc:
+    logger.warning(f'{LOG_PREFIX} 注册状态页指标失败，跳过: {exc}')
+else:
+    register_status(
+        _status_icon,
+        'TodayWaifu',
+        {
+            '今日老婆': get_today_wife_count,
+            '今日萝莉': get_today_loli_count,
+            '今日正太': get_today_shota_count,
+            '今日老公': get_today_husband_count,
+        },
+    )

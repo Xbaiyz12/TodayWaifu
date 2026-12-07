@@ -474,47 +474,6 @@ def _has_active_wife(raw: object) -> bool:
     return isinstance(raw, dict) and bool(raw.get('name')) and _wife_state(raw) == 'owned'
 
 
-def _mark_all_daily_records_divorced(
-    context: DailyContext,
-    user_key: str,
-    divorced_at: int,
-) -> list[tuple[str, str]]:
-    """就地终止用户当日在全部模式中的婚姻记录，返回 (模式, 角色名) 列表。
-
-    遍历所有已终结的模式而非仅当前模式，是为保证「离婚」的语义在跨模式间一致，否则
-    用户可在离婚后继续以另一模式保有同一角色。无名字的记录直接跳过，已离婚的记录不
-    重复计入返回列表，使调用方据此得到的通知条数与实际状态变更次数一致。
-    """
-    divorced: list[tuple[str, str]] = []
-    for kind in ALL_DAILY_RECORD_KINDS:
-        bucket = context[_daily_bucket_name(kind)]
-        raw = bucket.get(user_key)
-        if not isinstance(raw, dict) or not str(raw.get('name') or '').strip():
-            continue
-        if raw.get('divorced'):
-            continue
-        raw['divorced'] = True
-        raw['divorced_at'] = divorced_at
-        divorced.append((kind, str(raw['name'])))
-
-    safe_record = context['safe_wives'].get(user_key)
-    if isinstance(safe_record, dict) and str(safe_record.get('name') or '').strip() and not safe_record.get('divorced'):
-        safe_record['divorced'] = True
-        safe_record['divorced_at'] = divorced_at
-        divorced.append(('safe_wife', str(safe_record['name'])))
-
-    marry_record = context.get('marry_members', {}).get(user_key)
-    if (
-        isinstance(marry_record, dict)
-        and str(marry_record.get('name') or '').strip()
-        and not marry_record.get('divorced')
-    ):
-        marry_record['divorced'] = True
-        marry_record['divorced_at'] = divorced_at
-        divorced.append(('marry_member', str(marry_record['name'])))
-    return divorced
-
-
 async def _get_existing_daily_record(ev: Event, user_id: str | int, kind: str = 'wife') -> WifeRecord | None:
     """读取用户当日在指定模式下的记录，无记录或记录不可用时返回 None。"""
     context = await _load_daily_context(ev)

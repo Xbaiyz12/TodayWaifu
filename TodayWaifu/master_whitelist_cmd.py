@@ -127,11 +127,6 @@ async def add_master_whitelist(bot: Bot, ev: Event) -> None:
     )
 
 
-# 裸命令兜底：core 的 prefix 匹配要求消息严格长于命令词，只发「添加主人白名单」
-# 不跟目标时不会命中任何触发器，用户看到的是机器人没反应。
-master_whitelist_sv.on_fullmatch(ADD_COMMANDS, block=True)(add_master_whitelist)
-
-
 @master_whitelist_sv.on_fullmatch(REMOVE_COMMANDS, block=True)
 @master_whitelist_sv.on_prefix(REMOVE_COMMANDS, block=True)
 async def remove_master_whitelist(bot: Bot, ev: Event) -> None:
@@ -148,9 +143,6 @@ async def remove_master_whitelist(bot: Bot, ev: Event) -> None:
             return await _safe_send(bot, f'这些账号不在白名单里：{", ".join(user_ids)}')
         return await _safe_send(bot, '白名单保存失败：配置写入被拒绝，请检查 data/TodayWaifu/config.json 是否可写。')
     await _safe_send(bot, f'已移出主人权限白名单：{", ".join(removed)}')
-
-
-master_whitelist_sv.on_fullmatch(REMOVE_COMMANDS, block=True)(remove_master_whitelist)
 
 
 @master_whitelist_view_sv.on_fullmatch(LIST_COMMANDS, block=True)

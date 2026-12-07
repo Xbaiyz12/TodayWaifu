@@ -171,16 +171,15 @@ class InteractionSourceTests(unittest.TestCase):
         self.assertIn('老婆帮助', help_source)
 
     def test_divorce_marks_selected_daily_record_with_divorced_state(self) -> None:
-        # 离婚状态判定与整批标记都住在 daily_store（daily_state.py 曾是重复实现，已删除）。
-        # 判定与标记必须落在同一模块，否则两处对状态的理解会各自演化，出现「显示已离婚但
-        # 抽签仍视为占用」之类的矛盾。
+        # 状态判定住在 daily_store、写回住在 divorce.py：两边必须共用同一个字段名，
+        # 否则会出现「显示已离婚但抽签仍视为占用」之类的矛盾。
+        # 注意：离婚只标记用户指定的那个桶（各模式有独立命令），不做跨池清理。
         daily_store_source = (ROOT / 'TodayWaifu' / 'daily_store.py').read_text(encoding='utf-8')
         divorce_source = (ROOT / 'TodayWaifu' / 'divorce.py').read_text(encoding='utf-8')
         self.assertIn("raw.get('divorced')", daily_store_source)
         self.assertIn("return 'divorced'", daily_store_source)
-        self.assertIn('ALL_DAILY_RECORD_KINDS', daily_store_source)
-        self.assertIn("context['safe_wives']", daily_store_source)
         self.assertIn("record['divorced'] = True", divorce_source)
+        self.assertIn("record['divorced_at'] = int(time.time())", divorce_source)
 
     def test_rob_rejects_when_robber_already_has_active_item(self) -> None:
         # 已有占用对象时抢必须被拒绝，否则同一用户会同时持有两条当日记录，

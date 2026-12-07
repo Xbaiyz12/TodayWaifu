@@ -1,9 +1,10 @@
 # 异环角色池与统一离婚的回归守卫。
 #
 # 两处历史故障促成本文件：其一，异环对照表混入男性角色与两位主角，抽取结果中出现不应
-# 发放的候选，修复方式是在读表后按名单与关键词过滤（828833c）；其二，各模式各自的离婚
-# 实现互不一致，用户在某一模式离婚后仍可在另一模式保有同一角色，故收敛为唯一的
-# _mark_all_daily_records_divorced（828833c）。
+# 发放的候选，修复方式是在读表后按名单与关键词过滤（828833c）；其二，离婚的作用范围。
+# 各模式有独立命令（老公离婚 / 萝莉离婚 / 战双老婆离婚…），因此写回只能针对用户指定的
+# 那一个桶。曾经存在的 _mark_all_daily_records_divorced 会一次清空所有池，离「老婆」时
+# 连「老公」「萝莉」一起离掉，与分模式命令冲突，已删除；此处改为锁住「只写当前桶」。
 #
 # 被测函数带相对导入，测试统一按 AST 抽取单个函数后编译执行，并只注入该函数真正引用的
 # 名称，从而在不加载插件运行时的前提下锁定其行为。
@@ -101,72 +102,31 @@ class NteRosterTests(unittest.TestCase):
         self.assertIn('if not _is_excluded_nte_role(role_name)', source)
 
 
-class UnifiedDivorceTests(unittest.TestCase):
-    # 各模式的桶名由被测实现通过 _daily_bucket_name 解析，此处以字典给出与生产同构的映射，
-    # 使断言只验证「遍历了哪些 kind」，而不重复实现桶名规则本身。
-    def _mark_all(self):
-        bucket_names = {
-            'wife': 'wives',
-            'nte': 'nte_wives',
-            'pgr': 'pgr_wives',
-            'husband': 'husbands',
-            'loli': 'lolis',
-        }
-        return _extract_function(
-            ROOT / 'TodayWaifu' / 'daily_store.py',
-            '_mark_all_daily_records_divorced',
-            {
-                'Any': Any,
-                'ALL_DAILY_RECORD_KINDS': tuple(bucket_names),
-                '_daily_bucket_name': bucket_names.__getitem__,
-            },
+class DivorceScopeTests(unittest.TestCase):
+    def test_divorce_only_writes_the_requested_bucket(self) -> None:
+        # 写回必须只有「当前桶 + 当前用户」这一条：跨池清理会让「离婚」把「老公离婚」
+        # 该管的东西也一起离掉，而各模式本就有各自的命令。
+        source = (ROOT / 'TodayWaifu' / 'divorce.py').read_text(encoding='utf-8-sig')
+        self.assertIn(
+            'await _save_daily_records(ev, [(bucket_name, user_key, updated_record)])',
+            source,
         )
-
-    def test_unified_divorce_marks_every_mode_and_only_current_user(self) -> None:
-        # context 覆盖全部五个记录桶，外加不在 ALL_DAILY_RECORD_KINDS 中的 safe_wives：
-        # 后者由实现单独处理，若把它并入种类表，safe_wife 会在返回列表中被重复标记，
-        # 通知条数将与实际状态变更次数不符。
-        context = {
-            'wives': {'u1': {'name': '今汐'}, 'u2': {'name': '长离'}},
-            'nte_wives': {'u1': {'name': '早雾'}},
-            'pgr_wives': {'u1': {'name': '露西亚'}},
-            'husbands': {'u1': {'name': '忌炎'}},
-            'lolis': {'u1': {'name': '萝莉'}},
-            'safe_wives': {'u1': {'name': '珂莱塔', 'safe': True}},
-        }
-
-        divorced = self._mark_all()(context, 'u1', 123456)
-
-        self.assertEqual(len(divorced), 6)
-        for bucket in (
-            'wives',
-            'nte_wives',
-            'pgr_wives',
-            'husbands',
-            'lolis',
-            'safe_wives',
+        self.assertNotIn('ALL_DAILY_RECORD_KINDS', source)
+        # 每张记录表都要有独立入口；漏一个等于该模式没有离婚出口，用户只能等次日。
+        for fn, kind in (
+            ('divorce_wife', 'wife'),
+            ('divorce_husband', 'husband'),
+            ('divorce_loli', 'loli'),
+            ('divorce_shota', 'shota'),
+            ('divorce_nte', 'nte'),
+            ('divorce_pgr', 'pgr'),
+            ('divorce_endfield', 'endfield'),
+            ('divorce_silver', 'silver'),
         ):
-            self.assertTrue(context[bucket]['u1']['divorced'])
-            self.assertEqual(context[bucket]['u1']['divorced_at'], 123456)
-        # 离婚仅作用于发起者：u2 的记录若被一并标记，同群其他用户的当日老婆会被误清。
-        self.assertNotIn('divorced', context['wives']['u2'])
-
-    def test_unified_divorce_is_idempotent(self) -> None:
-        # 已离婚的记录不重复计入返回值，且 divorced_at 保持首次时间戳；重复执行时改写时间
-        # 会让「离婚时刻」随命令次数漂移，令按时间排序的后续逻辑失去依据。
-        context = {
-            'wives': {'u1': {'name': '今汐'}},
-            'nte_wives': {},
-            'pgr_wives': {},
-            'husbands': {},
-            'lolis': {},
-            'safe_wives': {},
-        }
-        mark_all = self._mark_all()
-
-        self.assertEqual(mark_all(context, 'u1', 100), [('wife', '今汐')])
-        self.assertEqual(mark_all(context, 'u1', 200), [])
-        self.assertEqual(context['wives']['u1']['divorced_at'], 100)
+            start = source.index(f'async def {fn}(')
+            end = source.find('\nasync def ', start + 1)
+            block = source[start : end if end >= 0 else None]
+            self.assertIn(f"'{kind}'", block, f'{fn} 未按模式调用 _send_divorce')
 
     def test_divorced_state_takes_precedence_over_old_transfer_flags(self) -> None:
         # 同一条记录可能同时带 stolen_by、gifted_to 与 divorced：这些字段由互不协调的抢、

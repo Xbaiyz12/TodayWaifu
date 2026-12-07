@@ -73,9 +73,15 @@ class AddPointsResultTests(unittest.TestCase):
                 'DailyWifePoints': model,
                 'logger': type('L', (), {'warning': staticmethod(lambda _m: None)})(),
                 'LOG_PREFIX': '[test]',
-                'SQLAlchemyError': _SQLALCHEMY_ERROR,
-                'DatabaseWriteTimeout': _DB_WRITE_TIMEOUT,
-                'WriteGateTimeout': _WRITE_GATE_TIMEOUT,
+                # 生产实现把「数据库异常」收成一个元组（_POINTS_ERRORS），这里注入等价集合：
+                # SQLAlchemyError 直接继承 Exception，窄元组接不住，必须显式列入。
+                '_POINTS_ERRORS': (
+                    _SQLALCHEMY_ERROR,
+                    _DB_WRITE_TIMEOUT,
+                    _WRITE_GATE_TIMEOUT,
+                    OSError,
+                    ValueError,
+                ),
             },
         )
 
@@ -118,6 +124,68 @@ class AddPointsResultTests(unittest.TestCase):
         import asyncio
 
         return asyncio.run(func('10001', 'bot', amount))
+
+
+class PointsReadWriteErrorTests(unittest.TestCase):
+    """余额查询与扣费的异常必须在此归一，不能冒到 SV 层变成「命令无响应」。
+
+    这两个函数原先不捕任何异常，而调用点统一只写 `except RuntimeError`；数据库写超时
+    却是直接继承 Exception 的，于是「查不了/扣不了」表现成机器人不说话，扣费还可能
+    已经在后台提交成功。
+    """
+
+    def _load(self, name: str, model: object) -> object:
+        return _extract_function(
+            POINTS_PATH,
+            name,
+            {
+                'DailyWifePoints': model,
+                'logger': type('L', (), {'warning': staticmethod(lambda _m: None)})(),
+                'LOG_PREFIX': '[test]',
+                '_POINTS_ERRORS': (
+                    _SQLALCHEMY_ERROR,
+                    _DB_WRITE_TIMEOUT,
+                    _WRITE_GATE_TIMEOUT,
+                    OSError,
+                    ValueError,
+                ),
+            },
+        )
+
+    def test_get_balance_converts_database_error_to_runtime_error(self) -> None:
+        import asyncio
+
+        class _Model:
+            @staticmethod
+            async def get_points(*_args: object) -> int:
+                raise _DB_WRITE_TIMEOUT('gate timeout')
+
+        fn = self._load('_get_balance', _Model)
+        # 调用点写的是 except RuntimeError，转成别的类型等于没修
+        with self.assertRaises(RuntimeError):
+            asyncio.run(fn('10001', 'bot'))
+
+    def test_spend_points_returns_false_on_write_timeout(self) -> None:
+        import asyncio
+
+        class _Model:
+            @staticmethod
+            async def spend_points(*_args: object) -> bool:
+                raise _WRITE_GATE_TIMEOUT('gate timeout')
+
+        fn = self._load('_spend_points', _Model)
+        self.assertFalse(asyncio.run(fn('10001', 'bot', 10)))
+
+    def test_spend_points_passes_through_success(self) -> None:
+        import asyncio
+
+        class _Model:
+            @staticmethod
+            async def spend_points(*_args: object) -> bool:
+                return True
+
+        fn = self._load('_spend_points', _Model)
+        self.assertTrue(asyncio.run(fn('10001', 'bot', 10)))
 
 
 if __name__ == '__main__':

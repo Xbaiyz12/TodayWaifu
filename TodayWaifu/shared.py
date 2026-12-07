@@ -207,7 +207,6 @@ from .daily_store import (
     _get_existing_daily_record,
     _get_other_daily_wife_name,
     _get_existing_daily_wife_record,
-    _mark_all_daily_records_divorced,
 )
 from .qq_official import (
     _blockquote_markdown,
@@ -414,7 +413,6 @@ __all__ = [
     '_save_daily_record',
     '_delete_daily_record',
     'flush_pending_writes',
-    '_mark_all_daily_records_divorced',
     '_download_member_avatar',
     '_member_feature_enabled',
     '_member_probability',
