@@ -384,13 +384,15 @@ def _save_upload_image_ref(role_dir: Path, role_id: str, source: str, index: int
     # 后缀来自内容探测：原图未经重编码，文件名必须如实反映真实格式。
     data, suffix = image_data
     # 目录按需创建：角色可能由上传命令自动创建，此时目录状态不由调用方保证。
-    role_dir.mkdir(parents=True, exist_ok=True)
-    path = _unique_upload_image_path(role_dir, role_id, suffix, index)
+    # mkdir 与写入放在同一个 try 里：建目录同样可能因权限/磁盘失败，抛出会让
+    # 整条上传命令无响应，而这里只该算「这一张失败」。
     try:
+        role_dir.mkdir(parents=True, exist_ok=True)
+        path = _unique_upload_image_path(role_dir, role_id, suffix, index)
         path.write_bytes(data)
     except OSError as exc:
         # 单张失败只算这张：抛出会让整批中断，且「表里已有角色、目录却半空」的状态无人回收
-        logger.warning(f'{LOG_PREFIX} 自定义角色图片写入失败 {path}: {exc}')
+        logger.warning(f'{LOG_PREFIX} 自定义角色图片写入失败 {role_dir}: {exc}')
         return None
     return path
 
@@ -470,7 +472,7 @@ async def _send_upload_custom_wife_images(bot: Bot, ev: Event, target: str = 'wi
             await run_blocking(_delete_custom_role, role_id, mode.key)
         return await _safe_send(
             bot,
-            f'【{role_name}】上传图片失败：图片读取不到，链接可能已过期，请直接把图片发出来再试一次。',
+            f'【{role_name}】上传图片失败：图片读取不到或超过上传体积上限，请直接把图片发出来再试一次。',
         )
 
     # 新图片可能改变该角色的候选集合，必须失效缓存才会在后续抽卡中生效。

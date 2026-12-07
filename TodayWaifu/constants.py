@@ -329,17 +329,23 @@ def _cfg_int(key: str, default: int = 0, minimum: int = 0) -> int:
         return default
 
 
+# 上传体积上限的硬顶（MB），与 config_default 里 GsIntConfig 的 max 保持一致。
+# 配置文件可被手工编辑绕过界面校验，这里再夹一次：取图时按上限 +1 预分配缓冲区，
+# 一个手滑多写几个零就会变成按 GB 申请内存。
+_UPLOAD_IMAGE_MAX_MB_CEILING = 512
+
+
 def upload_image_max_bytes() -> int:
     """上传图片的体积上限（字节），按配置 DailyWifeUploadImageMaxMB 换算。
 
     上传按原图保存、不做任何压缩，因此这个值决定的是「多大的原图允许入库」：
     调大即可接受更大的无损截图/PNG；超出则整张拒收，而不是悄悄压成 JPEG。
-    配置为 0 或非法值时回落到 UPLOAD_IMAGE_MAX_BYTES。
+    配置为 0、非法或超过硬顶时回落到默认值 / 硬顶。
     """
     megabytes = _cfg_int('DailyWifeUploadImageMaxMB', 64)
     if megabytes <= 0:
         return UPLOAD_IMAGE_MAX_BYTES
-    return megabytes * 1024 * 1024
+    return min(megabytes, _UPLOAD_IMAGE_MAX_MB_CEILING) * 1024 * 1024
 
 
 def _cfg_probability(key: str, default: float = 0.0) -> float:

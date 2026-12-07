@@ -153,13 +153,14 @@ def _save_loli_image(source: str, index: int) -> Path | None:
         return None
     data, suffix = result
     root = _loli_image_root()
-    root.mkdir(parents=True, exist_ok=True)
-    path = _unique_loli_path(root, suffix, index)
+    # mkdir 与写入同在一个 try：目录不可写同样不该把整条命令打挂
     try:
+        root.mkdir(parents=True, exist_ok=True)
+        path = _unique_loli_path(root, suffix, index)
         path.write_bytes(data)
     except OSError as exc:
         # 单张失败不计入成功：抛出会让整批中断，新图片的缓存失效也就不会执行
-        logger.warning(f'{LOG_PREFIX} 萝莉图片写入失败 {path}: {exc}')
+        logger.warning(f'{LOG_PREFIX} 萝莉图片写入失败 {root}: {exc}')
         return None
     # 落盘后立即失效路径缓存：否则新图片在 TTL 内不可见，用户会误判上传失败
     _invalidate_loli_paths_cache()
@@ -439,12 +440,14 @@ async def _send_upload_loli(bot: Bot, ev: Event) -> None:
             saved.append(path)
 
     if not saved:
-        return await _send_loli_text(bot, '上传失败：图片读取不到，链接可能已过期，请直接把图片发出来再试一次。')
+        return await _send_loli_text(
+            bot, '上传失败：图片读取不到或超过上传体积上限，请直接把图片发出来再试一次。'
+        )
 
     ids = [_loli_image_hash_id(p) for p in saved]
     lines = [f'萝莉图片上传成功，共 {len(saved)} 张', f'图片ID：{", ".join(ids)}']
     if failed:
-        lines.append(f'失败：{failed} 张')
+        lines.append(f'失败：{failed} 张（图片过大超过上传上限，或链接已过期）')
     await _send_loli_text(bot, '\n'.join(lines))
 
 

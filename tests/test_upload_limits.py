@@ -9,6 +9,7 @@
 严格的 `MAX_IMAGE_PIXELS`，供图库与发送路径使用。
 """
 
+import ast
 import tempfile
 import unittest
 import importlib.util
@@ -20,6 +21,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / 'TodayWaifu'
 IMAGE_INPUT = PACKAGE / 'image_input.py'
+CONSTANTS = PACKAGE / 'constants.py'
 
 # 该模块只依赖 Pillow 与标准库，可独立加载，无需拉起整个包
 UPLOAD_BYTES = 32 * 1024 * 1024
@@ -32,6 +34,44 @@ def _load_image_input() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _load_upload_limit(configured: int):
+    """从 constants.py 抽出 upload_image_max_bytes 并注入配置桩。
+
+    constants 依赖 gsuid_core 无法整包导入，故只编译这一个函数；它引用到的
+    `_cfg_int` 与两个常量由调用方注入。
+    """
+    tree = ast.parse(CONSTANTS.read_text(encoding='utf-8-sig'))
+    node = next(
+        item
+        for item in tree.body
+        if isinstance(item, ast.FunctionDef) and item.name == 'upload_image_max_bytes'
+    )
+    module = ast.Module(body=[node], type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {
+        'UPLOAD_IMAGE_MAX_BYTES': 64 * 1024 * 1024,
+        '_UPLOAD_IMAGE_MAX_MB_CEILING': 512,
+        '_cfg_int': lambda key, default=0, minimum=0: configured,
+    }
+    exec(compile(module, str(CONSTANTS), 'exec'), namespace)  # noqa: S102
+    return namespace['upload_image_max_bytes']
+
+
+class UploadLimitConfigTests(unittest.TestCase):
+    """配置值的边界：0/非法回落默认，离谱值必须被硬顶夹住。"""
+
+    def test_zero_or_invalid_falls_back_to_default(self) -> None:
+        # 0 在界面上是「填坏了」而不是「不限制」：无上限会让取图按 GB 预分配缓冲
+        self.assertEqual(_load_upload_limit(0)(), 64 * 1024 * 1024)
+
+    def test_configured_value_is_honored(self) -> None:
+        self.assertEqual(_load_upload_limit(128)(), 128 * 1024 * 1024)
+
+    def test_absurd_value_is_clamped_to_ceiling(self) -> None:
+        # 手改 config.json 可以绕过界面的 max=512，这里必须再夹一次
+        self.assertEqual(_load_upload_limit(100_000)(), 512 * 1024 * 1024)
 
 
 class UploadLimitContractTests(unittest.TestCase):

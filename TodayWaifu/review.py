@@ -376,7 +376,7 @@ async def enqueue_upload(
         # 一张都没存下就清掉刚建的暂存目录：异常路径已在 _stage_safely 里清过，
         # 重复删除是无害的空操作，留下空目录则会随失败次数无限累积。
         await run_blocking(_remove_pending_dir, item_id)
-        return None, write_error or '图片读取不到，链接可能已过期，请直接把图片发出来再试一次。', failed
+        return None, write_error or '图片读取不到或超过上传体积上限，请直接把图片发出来再试一次。', failed
 
     item = {
         'id': item_id,

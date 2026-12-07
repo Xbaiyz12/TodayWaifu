@@ -206,3 +206,25 @@ class UploadImageTests(unittest.TestCase):
             self.assertIsNone(image_input.prepare_upload_image(str(broken), 1024 * 1024))
             self.assertIsNone(image_input.prepare_upload_image(str(Path(tmp) / 'none.png'), 1024 * 1024))
         self.assertIsNone(image_input.prepare_upload_image('', 1024 * 1024))
+
+    def test_truncated_http_response_is_swallowed(self) -> None:
+        # 连接中途断开时 read() 抛 IncompleteRead（HTTPException，不属于 OSError）：
+        # 不接住会一路冒到命令层，表现成「上传没反应」而不是「这张图失败」
+        image_input = _load_module()
+        from http.client import HTTPResponse, IncompleteRead
+
+        class _BrokenResponse(HTTPResponse):
+            def __init__(self) -> None:
+                pass
+
+            def read(self, _amt=None):  # noqa: ANN001
+                raise IncompleteRead(b'partial', 1024)
+
+            def close(self) -> None:
+                pass
+
+        with patch.object(image_input._NO_PROXY_OPENER, 'open', return_value=_BrokenResponse()):
+            self.assertIsNone(
+                image_input.prepare_upload_image('https://example.com/a.jpg', 64 * 1024 * 1024)
+            )
+

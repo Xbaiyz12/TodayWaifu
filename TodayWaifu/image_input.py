@@ -6,7 +6,7 @@ import binascii
 from io import BytesIO
 from typing import Protocol, runtime_checkable
 from pathlib import Path
-from http.client import HTTPResponse
+from http.client import HTTPException, HTTPResponse
 from urllib.error import URLError, HTTPError
 from urllib.request import Request, ProxyHandler, build_opener
 from urllib.response import addinfourl
@@ -167,7 +167,9 @@ def _fetch_image_bytes(source: str, max_bytes: int) -> bytes | None:
                     return None
                 with path.open('rb') as file:
                     data = file.read(max_bytes + 1)
-    except (OSError, ValueError, binascii.Error, HTTPError, URLError, TimeoutError):
+    except (OSError, ValueError, binascii.Error, HTTPException, HTTPError, URLError, TimeoutError):
+        # HTTPException 不含在 OSError 里：连接中途断开时 read() 抛 IncompleteRead /
+        # RemoteDisconnected，不接住会一路冒到命令层，表现为「上传无反应」。
         return None
     # 传输错误与超限都归并为 None：调用方只需区分「可用」与「不可用」，
     # 具体原因已由底层异常路径记录，此处不额外区分以免扩大接口面。
@@ -205,12 +207,7 @@ _UPLOAD_DECODE_ERRORS = (
 )
 
 
-def prepare_upload_image(
-    source: str,
-    max_bytes: int,
-    *,
-    download_max_bytes: int = UPLOAD_DOWNLOAD_MAX_BYTES,
-) -> tuple[bytes, str] | None:
+def prepare_upload_image(source: str, max_bytes: int) -> tuple[bytes, str] | None:
     """取一张待落盘的图片：内容与编码保持原样，不做任何压缩或缩放。
 
     返回 (数据, 后缀)；取不到、体积超过 ``max_bytes``、像素数超限或解码失败返回 None。
@@ -218,7 +215,7 @@ def prepare_upload_image(
     """
     # 传输上限取两者较大值：落盘上限可以由管理员调大（见 upload_image_max_bytes），
     # 此时若仍按 40MB 截断，更大的原图会被提前判成「取不到」，报错还会张冠李戴。
-    limit = max(download_max_bytes, max_bytes)
+    limit = max(UPLOAD_DOWNLOAD_MAX_BYTES, max_bytes)
     data = _fetch_image_bytes(source, limit)
     if data is None or len(data) > max_bytes:
         return None

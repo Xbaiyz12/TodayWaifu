@@ -134,7 +134,7 @@ async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
     if not saved:
         return await _safe_send(
             bot,
-            f'【{role_dir.name}】上传图片失败：图片读取不到，链接可能已过期，请直接把图片发出来再试一次。',
+            f'【{role_dir.name}】上传图片失败：图片读取不到或超过上传体积上限，请直接把图片发出来再试一次。',
         )
 
     # 候选缓存必须失效：否则新上传的图片要等 TTL 到期才会进入抽取池
