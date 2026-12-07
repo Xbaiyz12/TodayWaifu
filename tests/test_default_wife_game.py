@@ -123,9 +123,31 @@ class DefaultWifeModeFallbackTests(unittest.TestCase):
         _extract_assignment(DAILY_PATH, '_DEFAULT_GAME_ENABLED_KEYS', namespace)
         self.enabled: dict[str, bool] = {}
         self.configured = '鸣潮'
+        self.group_override = ''
         namespace['_cfg'] = lambda key: self.configured if key == 'DailyWifeDefaultGame' else None
         namespace['_cfg_bool'] = lambda key, default=False: self.enabled.get(key, default)
+        # 群级覆盖单独打桩：抽取模式 = 本群设置优先、未设置时回落全局
+        namespace['group_game_raw'] = lambda group_id: self.group_override if group_id else ''
+        _extract_function(DAILY_PATH, '_configured_default_game', namespace)
         self.resolve = _extract_function(DAILY_PATH, '_default_wife_mode', namespace)
+
+    def test_group_override_wins_over_global(self) -> None:
+        self.enabled['DailyWifeEndfieldEnabled'] = True
+        self.configured = '鸣潮'
+        self.group_override = '终末地'
+        self.assertEqual(self.resolve('10086'), 'endfield')
+
+    def test_group_override_is_ignored_without_group_id(self) -> None:
+        # 没有群号（私聊、后台任务）时只能看全局：否则会把某个群的口味当成全服默认
+        self.enabled['DailyWifeEndfieldEnabled'] = True
+        self.group_override = '终末地'
+        self.assertEqual(self.resolve(None), 'wife')
+
+    def test_unset_group_falls_back_to_global(self) -> None:
+        self.enabled['DailyWifeSilverEnabled'] = True
+        self.group_override = ''
+        self.configured = '白银之城'
+        self.assertEqual(self.resolve('10086'), 'silver')
 
     def test_respects_enabled_game(self) -> None:
         for key in ('DailyWifeNteEnabled', 'DailyWifePgrEnabled', 'DailyWifeEndfieldEnabled', 'DailyWifeSilverEnabled'):
@@ -198,6 +220,10 @@ class DefaultWifeWiringTests(unittest.TestCase):
         shared = _read(SHARED_PATH)
         self.assertIn("default_game_sv = SV('今日老婆-默认游戏', pm=2, priority=2)", shared)
         self.assertIn("default_game_view_sv = SV('今日老婆-默认老婆查询', priority=2)", shared)
+        # 本群设置要把群管理（pm=3）也放进来，但不在 SV 上设 pm：权限由处理器内部判定，
+        # 这样权限不足的人能得到一句明确提示，而不是被 core 静默丢掉
+        self.assertIn("group_game_sv = SV('今日老婆-本群默认游戏', priority=2)", shared)
+        self.assertIn("group_game_view_sv = SV('今日老婆-本群默认游戏查询', priority=2)", shared)
 
     def test_setting_reports_the_effective_game(self) -> None:
         block = self.source.split('async def default_wife_game_set', 1)[1]

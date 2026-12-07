@@ -74,7 +74,9 @@ from .shared import (
     daily_normal_wife_sv,
     daily_silver_wife_sv,
     default_game_view_sv,
+    group_game_sv,
     resolve_display_name,
+    group_game_view_sv,
     _is_official_qq_event,
     _marry_member_enabled,
     daily_endfield_wife_sv,
@@ -87,6 +89,12 @@ from .shared import (
 )
 from .constants import _cfg_int
 from .daily_reward import _daily_reward_text
+from .group_game import (
+    group_game_raw,
+    save_group_game,
+    normalise_game_label,
+    GROUP_GAME_RESET_WORDS,
+)
 
 
 def _build_text(role: RoleCandidate, mode: str = 'wife', user_id: str = '') -> str:
@@ -819,14 +827,26 @@ _DEFAULT_GAME_ENABLED_KEYS: dict[str, tuple[str, bool]] = {
 }
 
 
-def _default_wife_mode() -> str:
-    """读取「默认老婆」对应的抽取模式。
+def _configured_default_game(group_id: str | int | None = None) -> str:
+    """当前生效的「默认老婆」原始取值：本群单独设置优先，未设置时用全局配置。
+
+    群级覆盖是「这个群的偏好」而不是全局策略，故取值顺序固定为「本群 → 全局」；
+    群号为空（私聊、后台任务）时只有全局值可用。
+    """
+    override = group_game_raw(group_id)
+    if override:
+        return override
+    return str(_cfg('DailyWifeDefaultGame') or '')
+
+
+def _default_wife_mode(group_id: str | int | None = None) -> str:
+    """读取「默认老婆」对应的抽取模式（本群设置优先，未设置时用全局）。
 
     所选游戏被关闭时回落到鸣潮，而不是让命令直接无响应：默认值是全局配置，
     管理员关掉某个作品之后，普通用户不该连「今日老婆」都抽不了。回退只记日志，
     不额外弹提示——每条抽取命令都附带一句「已回落」会把结果刷得很乱。
     """
-    mode = default_wife_mode(str(_cfg('DailyWifeDefaultGame') or ''))
+    mode = default_wife_mode(_configured_default_game(group_id))
     for key, (enabled_key, enabled_default) in _DEFAULT_GAME_ENABLED_KEYS.items():
         if mode == key and not _cfg_bool(enabled_key, enabled_default):
             logger.info(f'{LOG_PREFIX} 默认老婆 {key} 未启用，回落到鸣潮')
@@ -835,12 +855,13 @@ def _default_wife_mode() -> str:
 
 
 async def _send_default_daily_wife(bot: Bot, ev: Event, specified_name: str = '') -> list[str] | None:
-    """不带游戏名的「今日老婆」：按配置分发到对应作品的抽取实现。
+    """不带游戏名的「今日老婆」：按本群（或全局）默认游戏分发到对应作品的抽取实现。
 
     战双有独立的抽取流程（自己的扣费、候选与文案），不能走 `_send_daily_wife`，故单独分叉。
     延迟导入是为了避开 pgr ↔ daily 的循环依赖：pgr 反向引用本模块的 `_build_text`。
     """
-    mode = _default_wife_mode()
+    # 传群号而非 None：不同群可以各自设定默认游戏，用全局值会让群设置形同虚设
+    mode = _default_wife_mode(ev.group_id)
     if mode == 'pgr':
         from .pgr import _send_daily_pgr_wife
 
@@ -910,7 +931,8 @@ async def daily_wife_prefix(bot: Bot, ev: Event) -> list[str] | None:
     aliases=['今日老婆·抽老婆', '今日老婆·今日老婆', '今日老婆·娶婆娘'],
 )
 async def daily_wife_full(bot: Bot, ev: Event) -> None:
-    # 抽取哪个作品由配置 DailyWifeDefaultGame 决定，可用「设置默认老婆」切换
+    # 抽取哪个作品由「本群设置 → 全服配置 DailyWifeDefaultGame」决定，
+    # 可分别用「设置本群老婆」「设置默认老婆」切换
     await _send_default_daily_wife(bot, ev)
 
 
@@ -1096,14 +1118,21 @@ async def daily_wife_list(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·默认老婆'],
 )
 async def default_wife_game_view(bot: Bot, ev: Event) -> None:
-    effective = _default_wife_mode()
-    configured = default_wife_mode(str(_cfg('DailyWifeDefaultGame') or ''))
+    group_id = str(ev.group_id or '')
+    effective = _default_wife_mode(group_id)
+    configured = default_wife_mode(_configured_default_game(group_id))
+    global_label = default_wife_game_label(default_wife_mode(str(_cfg('DailyWifeDefaultGame') or '')))
     lines = [f'当前默认老婆：{default_wife_game_label(effective)}']
+    # 有群级覆盖时把「本群 / 全服」两层来源都写清楚：否则群里看到的值与控制台配置不一致，
+    # 管理员会以为设置没保存
+    if group_game_raw(group_id):
+        lines.append(f'（本群单独设置；全服默认：{global_label}）')
     # 配置值与生效值不一致，说明所选作品被关掉了：必须说清，否则用户会以为设置没保存
     if effective != configured:
         lines.append(f'（配置为{default_wife_game_label(configured)}，但该作品未启用，已回落到鸣潮）')
     lines.append(f'可选：{" / ".join(DEFAULT_WIFE_GAME_MODES)}')
-    lines.append('修改：设置默认老婆 异环')
+    lines.append('修改本群：设置本群老婆 终末地（群主/群管理）')
+    lines.append('修改全服默认：设置默认老婆 异环')
     await _safe_send(bot, '\n'.join(lines))
 
 
@@ -1131,8 +1160,10 @@ async def default_wife_game_set(bot: Bot, ev: Event) -> None:
             bot,
             '保存失败：未找到配置项或配置文件不可写，请检查 data/TodayWaifu/config.json 的权限。',
         )
+    # 这里只改了全服默认：按全局口径算生效值，不能读本群覆盖，否则本群已单独设置时
+    # 提示会拿别人的值当结果
     effective = _default_wife_mode()
-    text = f'默认老婆已设置为：{raw}'
+    text = f'全服默认老婆已设置为：{raw}'
     # 设置了却抽不到是常见的困惑来源：当场说明会回落到哪个作品，比让用户自己试更省事
     if default_wife_game_label(effective) != raw:
         text += f'\n注意：{raw}当前未启用，抽取时会回落到{default_wife_game_label(effective)}；请先在控制台开启它'
@@ -1143,6 +1174,127 @@ async def default_wife_game_set(bot: Bot, ev: Event) -> None:
 # 只发「设置默认老婆」不跟游戏名时不会命中任何触发器，看起来像机器人没反应。
 # 同一处理器再登记一份 fullmatch，让「没带参数」也能拿到可选列表。
 default_game_sv.on_fullmatch(('设置默认老婆', '默认老婆设置', '切换默认老婆'), block=True)(default_wife_game_set)
+
+
+def _can_edit_group_game(ev: Event) -> bool:
+    """群主（pm=2）与群管理员（pm=3）即可改本群设置，主人 0 / 超管 1 一并放行。
+
+    core 的 pm 是「小于等于即通过」的语义，故这里用上界判断。取不到 user_pm 时按普通成员
+    处理：权限字段异常时宁可让管理员再发一次，也不能变成人人可改。
+    """
+    try:
+        pm = int(getattr(ev, 'user_pm', 6))
+    except (TypeError, ValueError):
+        return False
+    return pm <= 3
+
+
+def _group_game_argument(ev: Event) -> str:
+    """取游戏名参数；顺带兼容「设置本群老婆游戏 异环」这种把「游戏」也打进来的写法。"""
+    text = str(ev.text or '').strip().strip('"“”‘’')
+    for prefix in ('游戏', '的'):
+        if text.startswith(prefix):
+            return text[len(prefix) :].strip().strip('"“”‘’')
+    return text
+
+
+@group_game_view_sv.on_fullmatch(
+    ('本群默认老婆', '本群老婆游戏', '查看本群默认老婆'),
+    block=True,
+    to_ai="""查看本群「今日老婆」默认抽取哪个游戏（不传参数）。
+    当用户问“本群默认老婆是什么”“这个群抽哪个游戏”时调用。
+    Args:
+        text: 无需参数，留空。
+    """,
+    covers=['查询本群「今日老婆」对应的游戏（群级覆盖，未设置时跟随全服）'],
+    aliases=['今日老婆·本群默认老婆'],
+)
+async def group_wife_game_view(bot: Bot, ev: Event) -> None:
+    group_id = str(ev.group_id or '')
+    global_label = default_wife_game_label(default_wife_mode(str(_cfg('DailyWifeDefaultGame') or '')))
+    if str(getattr(ev, 'user_type', '')) != 'group' or not group_id:
+        return await _safe_send(
+            bot,
+            f'「本群默认老婆」只能在群里查：这是群级设置，私聊没有「本群」。\n全服默认：{global_label}',
+        )
+    override = group_game_raw(group_id)
+    effective = _default_wife_mode(group_id)
+    lines = [f'本群默认老婆：{default_wife_game_label(effective)}']
+    if override:
+        lines.append(f'（本群单独设置；全服默认：{global_label}）')
+    else:
+        lines.append(f'（未单独设置，跟随全服默认：{global_label}）')
+    # 设了却抽不到是常见的困惑来源，当场说明回落结果
+    if effective != default_wife_mode(override or str(_cfg('DailyWifeDefaultGame') or '')):
+        lines.append(f'注意：所设游戏未启用，实际会回落到{default_wife_game_label(effective)}')
+    lines.append(f'可选：{" / ".join(DEFAULT_WIFE_GAME_MODES)}')
+    lines.append('修改（群主/群管理）：设置本群老婆 终末地；恢复跟随全服：设置本群老婆 默认')
+    await _safe_send(bot, '\n'.join(lines))
+
+
+@group_game_sv.on_prefix(
+    ('设置本群老婆', '设置本群默认老婆', '本群老婆设置'),
+    block=True,
+    to_ai="""把本群「今日老婆」默认抽取的游戏改成指定作品，只影响当前群。
+    仅当用户明确要切换本群的默认游戏时调用；不能用于抽取角色。
+    Args:
+        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城；填「默认」则恢复跟随全服。
+    """,
+    covers=['修改本群「今日老婆」默认游戏（群主/群管理员，只影响当前群）'],
+    aliases=['今日老婆·设置本群老婆'],
+)
+async def group_wife_game_set(bot: Bot, ev: Event) -> None:
+    options = ' / '.join(DEFAULT_WIFE_GAME_MODES)
+    group_id = str(ev.group_id or '')
+    # 先判群聊再判权限：私聊里 user_pm 同样是普通成员，先说权限会把人引到错误方向
+    if str(getattr(ev, 'user_type', '')) != 'group' or not group_id:
+        return await _safe_send(
+            bot,
+            '这条命令只能在群里用：本群默认老婆是群级设置，私聊里没有「本群」。\n查看全服默认：默认老婆',
+        )
+    if not _can_edit_group_game(ev):
+        current = default_wife_game_label(_default_wife_mode(group_id))
+        return await _safe_send(
+            bot,
+            f'只有群主、群管理员（或机器人主人/超管）能改本群默认老婆。\n'
+            f'本群当前：{current}\n查看设置：本群默认老婆',
+        )
+
+    raw = _group_game_argument(ev)
+    if not raw:
+        return await _safe_send(
+            bot,
+            f'请在命令后加上游戏名，例如：设置本群老婆 终末地\n可选：{options}\n恢复跟随全服：设置本群老婆 默认',
+        )
+    label = normalise_game_label(raw)
+    # 撤销词与写错参数都会让 label 为空，必须区分：写错时不能把已有设置悄悄删掉
+    if not label and raw not in GROUP_GAME_RESET_WORDS:
+        return await _safe_send(
+            bot,
+            f'不支持的游戏：{raw}\n可选：{options}\n恢复跟随全服：设置本群老婆 默认',
+        )
+    if not save_group_game(group_id, label or raw):
+        return await _safe_send(bot, '保存失败：数据目录不可写，请检查 data/TodayWaifu 的权限。')
+
+    if not label:
+        global_label = default_wife_game_label(default_wife_mode(str(_cfg('DailyWifeDefaultGame') or '')))
+        return await _safe_send(bot, f'已恢复跟随全服默认：本群「今日老婆」现在抽{global_label}')
+
+    effective = _default_wife_mode(group_id)
+    text = f'本群默认老婆已设置为：{label}'
+    # 设置了却抽不到是常见的困惑来源：当场说明会回落到哪个作品，比让用户自己试更省事
+    if default_wife_game_label(effective) != label:
+        text += f'\n注意：{label}当前未启用，抽取时会回落到{default_wife_game_label(effective)}；请先在控制台开启它'
+    text += '\n此设置只影响本群，其它群仍按各自设置或全服默认。'
+    await _safe_send(bot, text)
+
+
+# 裸命令兜底：core 的 prefix 匹配要求消息严格长于命令词，只发「设置本群老婆」不会命中
+# 任何触发器，看起来像机器人没反应。同一处理器再登记 fullmatch，让「没带参数」也能拿到用法。
+group_game_sv.on_fullmatch(
+    ('设置本群老婆', '设置本群默认老婆', '本群老婆设置'),
+    block=True,
+)(group_wife_game_set)
 
 
 @assign_wife_sv.on_prefix(

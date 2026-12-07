@@ -246,6 +246,11 @@ custom_role_sv = SV('今日老婆-自定义老婆', pm=1, priority=2)
 default_game_sv = SV('今日老婆-默认游戏', pm=2, priority=2)
 # 查询不设 pm（所有人可查）：core 对权限不足是静默跳过，跟着设置走会像机器人没反应。
 default_game_view_sv = SV('今日老婆-默认老婆查询', priority=2)
+# 本群默认游戏：目标权限是「群主 + 群管理」，即 pm<=3。这里仍不挂 pm，由处理器内部判定
+# 并给出明确提示——core 对权限不足是静默跳过，普通群员会以为机器人没反应；
+# 内部判定也让私聊误用时能直接说明「本群」只在群里有效。
+group_game_sv = SV('今日老婆-本群默认游戏', priority=2)
+group_game_view_sv = SV('今日老婆-本群默认游戏查询', priority=2)
 assign_wife_sv = SV('今日老婆-分配老婆', pm=1, priority=2)
 assign_husband_sv = SV('今日老婆-分配老公', pm=1, priority=2)
 loli_manage_sv = SV('今日老婆-萝莉图库管理', pm=1, priority=2)
@@ -482,6 +487,8 @@ __all__ = [
     'custom_role_sv',
     'default_game_sv',
     'default_game_view_sv',
+    'group_game_sv',
+    'group_game_view_sv',
     'daily_husband_sv',
     'daily_normal_wife_sv',
     'daily_nte_wife_sv',

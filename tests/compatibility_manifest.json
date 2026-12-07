@@ -487,6 +487,16 @@
     },
     {
       "file": "TodayWaifu/daily.py",
+      "function": "group_wife_game_view",
+      "decorator": "group_game_view_sv.on_fullmatch(('本群默认老婆', '本群老婆游戏', '查看本群默认老婆'), block=True, to_ai='查看本群「今日老婆」默认抽取哪个游戏（不传参数）。\\n    当用户问“本群默认老婆是什么”“这个群抽哪个游戏”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询本群「今日老婆」对应的游戏（群级覆盖，未设置时跟随全服）'], aliases=['今日老婆·本群默认老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "group_wife_game_set",
+      "decorator": "group_game_sv.on_prefix(('设置本群老婆', '设置本群默认老婆', '本群老婆设置'), block=True, to_ai='把本群「今日老婆」默认抽取的游戏改成指定作品，只影响当前群。\\n    仅当用户明确要切换本群的默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城；填「默认」则恢复跟随全服。\\n    ', covers=['修改本群「今日老婆」默认游戏（群主/群管理员，只影响当前群）'], aliases=['今日老婆·设置本群老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
       "function": "assign_wife",
       "decorator": "assign_wife_sv.on_prefix(('分配老婆', '分配今日老婆'), block=True, to_ai='为指定用户分配今日老婆。\\n    当管理员或用户说“给某人分配老婆”“分配今日老婆 @某人 角色名”时调用。\\n    Args:\\n        text: 分配参数，通常包含目标用户和老婆名，例如“@用户 今汐”。\\n    ', covers=['机器人主人为指定用户分配今日老婆（含角色名）'], aliases=['今日老婆·分配老婆'])"
     },
