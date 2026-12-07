@@ -100,15 +100,17 @@ class ImageInputTests(unittest.TestCase):
 
 
 class UploadImageTests(unittest.TestCase):
-    """上传路径的准入：引用消息带来的是原图，超限时必须压缩而不是拒收。
+    """上传路径的准入：按原图保存，绝不重编码。
 
     直发图片会被平台压成几百 KB，而「引用一条消息里的图」拿到的往往是对方发出的
-    原始文件——手机截图常见 2176x3840 的 PNG，20MB 起步。改动前一律按 10MB 上限
-    拒收，于是引用上传必然失败，失败提示还会误报成「消息里没带图片」。
+    原始文件——手机截图常见 2176x3840 的 PNG，20MB 起步。旧实现会在超限时把它压成
+    长边 2560 的 JPEG 再入库，画质、透明通道与动画都被无声丢弃（用户视角就是
+    「上传后变糊」）。现在的契约是：能安全解码且不超过体积上限的图片原样落盘，
+    超过上限则整张拒收，由调用方计入失败。
     """
 
-    def test_small_image_is_returned_byte_identical(self) -> None:
-        # 未超限的图片不得被无谓重编码：动图的帧数、画质都要原样保留
+    def test_image_under_limits_is_byte_identical(self) -> None:
+        # 上传即原图：返回的字节必须与源文件完全一致，不能有任何重编码
         image_input = _load_module()
         from io import BytesIO
 
@@ -121,13 +123,11 @@ class UploadImageTests(unittest.TestCase):
             path = Path(tmp) / 'small.png'
             path.write_bytes(payload)
             result = image_input.prepare_upload_image(str(path), 1024 * 1024)
-        self.assertIsNotNone(result)
-        self.assertEqual(result[0], payload)
-        self.assertEqual(result[1], '.png')
-        self.assertFalse(result[2])
+        self.assertEqual(result, (payload, '.png'))
 
-    def test_oversized_bytes_are_shrunk_into_jpeg(self) -> None:
-        # 体积超限而非像素超限：引用原图的典型形态，压缩后必须真的落在上限内
+    def test_oversized_bytes_are_rejected_not_compressed(self) -> None:
+        # 体积超限时宁可失败也不能偷偷压成 JPEG：压缩是有损的，且会让文件名后缀
+        # 与用户上传的格式不一致，事后无从追溯
         image_input = _load_module()
         from io import BytesIO
 
@@ -136,20 +136,14 @@ class UploadImageTests(unittest.TestCase):
         buffer = BytesIO()
         Image.effect_noise((600, 600), 64).convert('RGB').save(buffer, format='PNG')
         payload = buffer.getvalue()
+        self.assertGreater(len(payload), 40_000, '构造的样本必须确实超过上限')
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'big.png'
             path.write_bytes(payload)
-            result = image_input.prepare_upload_image(str(path), 40_000, max_edge=400)
-        self.assertIsNotNone(result)
-        self.assertTrue(result[2])
-        self.assertEqual(result[1], '.jpg')
-        self.assertLessEqual(len(result[0]), 40_000)
-        with Image.open(BytesIO(result[0])) as shrunk:
-            self.assertEqual(shrunk.format, 'JPEG')
-            self.assertLessEqual(max(shrunk.size), 400)
+            self.assertIsNone(image_input.prepare_upload_image(str(path), 40_000))
 
-    def test_long_edge_is_capped_even_when_bytes_are_small(self) -> None:
-        # 纯色长图体积很小但边长极大，抽卡渲染时同样吃内存：边长也要受约束
+    def test_long_edge_is_kept_as_is(self) -> None:
+        # 原图上传不再限制长边：800x200 的图体积很小，必须原样返回而不是被缩到 200
         image_input = _load_module()
         from io import BytesIO
 
@@ -157,17 +151,15 @@ class UploadImageTests(unittest.TestCase):
 
         buffer = BytesIO()
         Image.new('RGB', (800, 200), 'blue').save(buffer, format='PNG')
+        payload = buffer.getvalue()
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'wide.png'
-            path.write_bytes(buffer.getvalue())
-            result = image_input.prepare_upload_image(str(path), 1024 * 1024, max_edge=200)
-        self.assertIsNotNone(result)
-        self.assertTrue(result[2])
-        with Image.open(BytesIO(result[0])) as shrunk:
-            self.assertEqual(max(shrunk.size), 200)
+            path.write_bytes(payload)
+            result = image_input.prepare_upload_image(str(path), 1024 * 1024)
+        self.assertEqual(result, (payload, '.png'))
 
-    def test_transparent_area_becomes_white_not_black(self) -> None:
-        # JPEG 没有 alpha 通道，若直接 convert('RGB') 透明区域会变黑块
+    def test_transparent_pixels_survive(self) -> None:
+        # 旧实现把透明区合成到白底再转 JPEG；原图上传必须保留 alpha 与 PNG 格式
         image_input = _load_module()
         from io import BytesIO
 
@@ -175,16 +167,19 @@ class UploadImageTests(unittest.TestCase):
 
         buffer = BytesIO()
         Image.new('RGBA', (120, 120), (0, 0, 0, 0)).save(buffer, format='PNG')
+        payload = buffer.getvalue()
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'alpha.png'
-            path.write_bytes(buffer.getvalue())
-            result = image_input.prepare_upload_image(str(path), 1024, max_edge=32)
+            path.write_bytes(payload)
+            result = image_input.prepare_upload_image(str(path), 1024 * 1024)
         self.assertIsNotNone(result)
-        with Image.open(BytesIO(result[0])) as shrunk:
-            self.assertEqual(shrunk.getpixel((0, 0)), (255, 255, 255))
+        assert result is not None
+        self.assertEqual(result[1], '.png')
+        with Image.open(BytesIO(result[0])) as opened:
+            self.assertEqual(opened.getpixel((0, 0))[3], 0, '透明通道不得被填成白底')
 
     def test_pixel_bomb_is_rejected_before_decoding(self) -> None:
-        # 像素远超上限时压缩本身就要付出巨量解码开销，此处必须直接拒收
+        # 像素远超上限时必须直接拒收：这类图连解码都会长时间占住 CPU 与内存
         image_input = _load_module()
         from io import BytesIO
 
@@ -211,7 +206,3 @@ class UploadImageTests(unittest.TestCase):
             self.assertIsNone(image_input.prepare_upload_image(str(broken), 1024 * 1024))
             self.assertIsNone(image_input.prepare_upload_image(str(Path(tmp) / 'none.png'), 1024 * 1024))
         self.assertIsNone(image_input.prepare_upload_image('', 1024 * 1024))
-
-
-if __name__ == '__main__':
-    unittest.main()

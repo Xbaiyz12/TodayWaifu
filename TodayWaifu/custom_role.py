@@ -21,7 +21,7 @@ from .shared import (
     LOG_PREFIX,
     IMAGE_EXTENSIONS,
     CUSTOM_ROLE_ID_START,
-    UPLOAD_IMAGE_MAX_BYTES,
+    upload_image_max_bytes,
     CUSTOM_ROLE_DELETE_PENDING,
     CUSTOM_ROLE_DELETE_CONFIRM_SECONDS,
     Bot,
@@ -176,11 +176,10 @@ def _upload_image_refs(ev: Event) -> tuple[str, ...]:
     return collect_image_refs(ev)
 
 
-def _read_upload_image_bytes(source: str) -> tuple[bytes, str, bool] | None:
-    # 上限由常量统一传入：图片最终要经消息发送，超大文件会在发送阶段失败，
-    # 但这里不直接拒收——引用消息带来的是原图，常见 20MB+，拒收等于引用上传全废。
-    # prepare_upload_image 会在超限时重编码，返回的第三项表示是否压缩过。
-    return prepare_upload_image(source, UPLOAD_IMAGE_MAX_BYTES)
+def _read_upload_image_bytes(source: str) -> tuple[bytes, str] | None:
+    # 上传保存的是原图，不做压缩：上限只决定「多大的原图允许入库」，
+    # 超出即整张失败（由调用方计入失败数），而不是悄悄把画质压掉。
+    return prepare_upload_image(source, upload_image_max_bytes())
 
 
 def _unique_upload_image_path(role_dir: Path, role_id: str, suffix: str, index: int) -> Path:
@@ -378,15 +377,12 @@ def _parse_delete_custom_image_text(text: str) -> tuple[str, str]:
     return role_name, hash_id
 
 
-def _save_upload_image_ref(role_dir: Path, role_id: str, source: str, index: int) -> tuple[Path, bool] | None:
+def _save_upload_image_ref(role_dir: Path, role_id: str, source: str, index: int) -> Path | None:
     image_data = _read_upload_image_bytes(source)
     if image_data is None:
         return None
-    data, suffix, shrunk = image_data
-    if shrunk:
-        # 引用原图被重编码过：落盘的是 JPEG，文件名后缀必须跟着变，否则读取侧按后缀
-        # 解码会拿到一份「名字是 png、内容却是 jpeg」的文件
-        logger.info(f'{LOG_PREFIX} 原图超出上限，已压缩后保存: {len(data)} 字节 -> {suffix}')
+    # 后缀来自内容探测：原图未经重编码，文件名必须如实反映真实格式。
+    data, suffix = image_data
     # 目录按需创建：角色可能由上传命令自动创建，此时目录状态不由调用方保证。
     role_dir.mkdir(parents=True, exist_ok=True)
     path = _unique_upload_image_path(role_dir, role_id, suffix, index)
@@ -396,7 +392,7 @@ def _save_upload_image_ref(role_dir: Path, role_id: str, source: str, index: int
         # 单张失败只算这张：抛出会让整批中断，且「表里已有角色、目录却半空」的状态无人回收
         logger.warning(f'{LOG_PREFIX} 自定义角色图片写入失败 {path}: {exc}')
         return None
-    return path, shrunk
+    return path
 
 
 async def _send_create_custom_wife_role(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
@@ -458,18 +454,14 @@ async def _send_upload_custom_wife_images(bot: Bot, ev: Event, target: str = 'wi
     role_dir = _custom_upload_role_pile_root(mode.key) / role_id
     saved: list[Path] = []
     failed = 0
-    shrunk_count = 0
     # 逐张保存并累计失败数，而不是遇到失败即中止：一条消息可能同时含多张图，
     # 其中个别图片读取失败不应导致已成功写入的图片被回滚或丢弃。
     for index, image_ref in enumerate(image_refs, 1):
-        result = await run_blocking(_save_upload_image_ref, role_dir, role_id, image_ref, index)
-        if result is None:
+        path = await run_blocking(_save_upload_image_ref, role_dir, role_id, image_ref, index)
+        if path is None:
             failed += 1
         else:
-            path, shrunk = result
             saved.append(path)
-            if shrunk:
-                shrunk_count += 1
 
     if not saved:
         if created:
@@ -500,12 +492,9 @@ async def _send_upload_custom_wife_images(bot: Bot, ev: Event, target: str = 'wi
         f'图片ID：{", ".join(success_ids)}',
     ]
     # 仅在确有失败时才追加该行：成功路径下不展示 0 张失败，避免提示噪音。
+    # 上传不做压缩，失败只会来自「取不到图」或「超过上传体积上限」，一并说明。
     if failed:
-        msg.append(f'失败：{failed} 张')
-    # 引用消息带来的是原图（截图常有 20MB+），超限的会被等比压缩后落盘；
-    # 明说这一点，用户才不会以为上传失败或画质被无故改动
-    if shrunk_count:
-        msg.append(f'其中 {shrunk_count} 张原图较大，已等比压缩后保存')
+        msg.append(f'失败：{failed} 张（图片过大超过上传上限，或链接已过期）')
     await _safe_send(bot, '\n'.join(msg))
 
 

@@ -227,6 +227,16 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
         '开启后文字说明会额外附带一行"角色ID：xxx"',
         False,
     ),
+    'DailyWifeUploadImageMaxMB': GsIntConfig(
+        '上传图片体积上限(MB)',
+        (
+            '上传的自定义角色图片按原图保存，不做压缩、缩放或转码；超过该体积的图片会被拒收并计入失败。'
+            '默认 64MB，4K 截图、无损 PNG 等较大的原图可按需调大。'
+            '注意：发送时的压缩由「角色图片最大体积(MB)」单独控制'
+        ),
+        64,
+        512,
+    ),
     'DailyWifeImageMaxSizeMB': GsIntConfig(
         '角色图片最大体积(MB)',
         (

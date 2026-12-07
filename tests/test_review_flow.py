@@ -95,7 +95,7 @@ def _load_review() -> types.ModuleType:
         LOG_PREFIX='[test]',
         Bot=object,
         Event=object,
-        UPLOAD_IMAGE_MAX_BYTES=10 * 1024 * 1024,
+        upload_image_max_bytes=lambda: 10 * 1024 * 1024,
         DailyWifeConfig=SimpleNamespace(set_config=lambda key, value: STATE.saved_cfg.__setitem__(key, value)),
         logger=_FakeLogger(),
         _cfg=lambda key: STATE.cfg.get(key, ''),
@@ -121,7 +121,7 @@ def _load_review() -> types.ModuleType:
         path = Path(str(source))
         if not path.is_file():
             return None
-        return path.read_bytes(), path.suffix, False
+        return path.read_bytes(), path.suffix
 
     shared._safe_send = _safe_send
     shared._image_message_from_path = _image_message_from_path
@@ -300,10 +300,9 @@ class ReviewQueueTests(unittest.TestCase):
         )
 
     def test_enqueue_stages_images_and_persists(self) -> None:
-        item, error, failed, shrunk = self._enqueue()
+        item, error, failed = self._enqueue()
         self.assertIsNone(error)
         self.assertEqual(failed, 0)
-        self.assertEqual(shrunk, 0)
         assert item is not None
         self.assertEqual(len(item['images']), 1)
         self.assertTrue(Path(item['images'][0]).is_file())
@@ -313,7 +312,7 @@ class ReviewQueueTests(unittest.TestCase):
         self.assertEqual(data['items'][0]['role_name'], '娜波摩')
 
     def test_unreadable_source_creates_no_entry(self) -> None:
-        item, error, failed, _ = self._enqueue([str(self.root / 'missing.png')])
+        item, error, failed = self._enqueue([str(self.root / 'missing.png')])
         self.assertIsNone(item)
         self.assertIsNotNone(error)
         self.assertEqual(failed, 1)
@@ -322,14 +321,14 @@ class ReviewQueueTests(unittest.TestCase):
     def test_corrupted_next_id_cannot_reuse_an_existing_entry(self) -> None:
         # next_id 被手改成 1（或写坏）时必须抬到「现有最大 id + 1」：否则新条目会复用
         # 同一个 pending/<id> 目录，把别人正在等审的图片覆盖掉
-        first, error, _, _ = self._enqueue()
+        first, error, _ = self._enqueue()
         self.assertIsNone(error)
         queue_path = self.root / 'TodayWaifu' / 'review' / 'queue.json'
         payload = json.loads(queue_path.read_text(encoding='utf-8'))
         payload['next_id'] = 1
         queue_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
 
-        second, error, _, _ = self._enqueue()
+        second, error, _ = self._enqueue()
         self.assertIsNone(error)
         self.assertNotEqual(first['id'], second['id'])
         # 两批图片必须各自独立存在
@@ -337,7 +336,7 @@ class ReviewQueueTests(unittest.TestCase):
         self.assertTrue(Path(second['images'][0]).is_file())
 
     def test_find_by_reply_tolerates_prefix(self) -> None:
-        item, _, _, _ = self._enqueue()
+        item, _, _ = self._enqueue()
         assert item is not None
         item['review_msg_id'] = '9001'
         asyncio.run(review._update_item(item))
@@ -347,7 +346,7 @@ class ReviewQueueTests(unittest.TestCase):
         self.assertEqual(found['id'], item['id'])
 
     def test_take_item_only_succeeds_once(self) -> None:
-        item, _, _, _ = self._enqueue()
+        item, _, _ = self._enqueue()
         assert item is not None
         first = asyncio.run(review.take_item(item['id']))
         second = asyncio.run(review.take_item(item['id']))
@@ -355,7 +354,7 @@ class ReviewQueueTests(unittest.TestCase):
         self.assertIsNone(second)
 
     def test_expired_items_are_pruned_with_files(self) -> None:
-        item, _, _, _ = self._enqueue()
+        item, _, _ = self._enqueue()
         assert item is not None
         item['created_at'] = time.time() - review.REVIEW_TTL_SECONDS - 10
         asyncio.run(review._update_item(item))

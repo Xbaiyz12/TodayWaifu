@@ -17,7 +17,7 @@ from .shared import (
     LOG_PREFIX,
     IMAGE_EXTENSIONS,
     CACHE_TTL_SECONDS,
-    UPLOAD_IMAGE_MAX_BYTES,
+    upload_image_max_bytes,
     DEFAULT_GALLERY_BASE_URL,
     GALLERY_HTTP_TIMEOUT_SECONDS,
     Bot,
@@ -129,10 +129,10 @@ def _loli_upload_refs(ev: Event) -> tuple[str, ...]:
     return collect_image_refs(ev)
 
 
-def _read_loli_image_bytes(source: str) -> tuple[bytes, str, bool] | None:
-    # 与老婆/老公上传同一口径：引用消息带的是原图（常见 20MB+），超限时重编码而不是拒收。
-    # 第三项表示是否压缩过，由调用方决定是否记日志。
-    return prepare_upload_image(source, UPLOAD_IMAGE_MAX_BYTES)
+def _read_loli_image_bytes(source: str) -> tuple[bytes, str] | None:
+    # 与老婆/老公上传同一口径：按原图保存，不压缩、不缩放。
+    # 上限只决定「多大的原图允许入库」，超出即判为这张失败。
+    return prepare_upload_image(source, upload_image_max_bytes())
 
 
 def _unique_loli_path(root: Path, suffix: str, index: int) -> Path:
@@ -151,9 +151,7 @@ def _save_loli_image(source: str, index: int) -> Path | None:
     result = _read_loli_image_bytes(source)
     if result is None:
         return None
-    data, suffix, shrunk = result
-    if shrunk:
-        logger.info(f'{LOG_PREFIX} 萝莉原图超限，已压缩后保存: {len(data)} 字节 -> {suffix}')
+    data, suffix = result
     root = _loli_image_root()
     root.mkdir(parents=True, exist_ok=True)
     path = _unique_loli_path(root, suffix, index)

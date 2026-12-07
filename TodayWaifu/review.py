@@ -33,7 +33,7 @@ from gsuid_core.data_store import get_res_path
 
 from .shared import (
     LOG_PREFIX,
-    UPLOAD_IMAGE_MAX_BYTES,
+    upload_image_max_bytes,
     Bot,
     Event,
     DailyWifeConfig,
@@ -282,24 +282,20 @@ def _load_queue() -> dict:
     return data
 
 
-def _stage_images(image_refs: tuple[str, ...], dest: Path) -> tuple[list[str], int, int]:
-    # 与上传入口使用同一套解码/压缩逻辑：引用消息带来的是原图，超限时重编码，
-    # 否则待审页面里会缺掉体积偏大的那几张，审核人看到的图与上传者以为的不一致。
+def _stage_images(image_refs: tuple[str, ...], dest: Path) -> tuple[list[str], int]:
+    # 与上传入口同一口径：按原图暂存，不压缩，审核人看到的就是上传者发的那张。
     saved: list[str] = []
     failed = 0
-    shrunk_count = 0
     for index, ref in enumerate(image_refs, 1):
-        result = prepare_upload_image(ref, UPLOAD_IMAGE_MAX_BYTES)
+        result = prepare_upload_image(ref, upload_image_max_bytes())
         if result is None:
             failed += 1
             continue
-        data, suffix, shrunk = result
+        data, suffix = result
         path = dest / f'{index}{suffix}'
         path.write_bytes(data)
         saved.append(str(path))
-        if shrunk:
-            shrunk_count += 1
-    return saved, failed, shrunk_count
+    return saved, failed
 
 
 async def _reserve_id() -> int:
@@ -340,8 +336,8 @@ async def _stage_safely(
     item_id: int,
     image_refs: tuple[str, ...],
     pending_dir: Path,
-) -> tuple[list[str], int, int, str | None]:
-    """暂存图片，返回 (已存路径, 失败张数, 压缩张数, 写盘错误)。
+) -> tuple[list[str], int, str | None]:
+    """暂存图片，返回 (已存路径, 失败张数, 写盘错误)。
 
     `prepare_upload_image` 已把取数与解码的常见错误收成 None，能冒到这里的只剩写盘失败
     （磁盘满、目录被并发删掉、权限），以及极端情况下单个文件的意外异常。不接住的话异常
@@ -349,12 +345,12 @@ async def _stage_safely(
     目录还留在盘上。
     """
     try:
-        saved, failed, shrunk = await run_blocking(_stage_images, image_refs, pending_dir)
-        return saved, failed, shrunk, None
+        saved, failed = await run_blocking(_stage_images, image_refs, pending_dir)
+        return saved, failed, None
     except Exception as exc:
         logger.warning(f'{LOG_PREFIX} 待审图片暂存失败 {pending_dir}: {exc}')
         await run_blocking(_remove_pending_dir, item_id)
-        return [], len(image_refs), 0, '上传暂存失败：请检查插件数据目录的写入权限与磁盘剩余空间。'
+        return [], len(image_refs), '上传暂存失败：请检查插件数据目录的写入权限与磁盘剩余空间。'
 
 
 async def enqueue_upload(
@@ -366,21 +362,21 @@ async def enqueue_upload(
     title: str,
     image_refs: tuple[str, ...],
     review_target: tuple[str, str],
-) -> tuple[dict | None, str | None, int, int]:
-    """落盘到临时目录并排队，返回 (条目, 错误文案, 失败张数, 压缩张数)。"""
+) -> tuple[dict | None, str | None, int]:
+    """落盘到临时目录并排队，返回 (条目, 错误文案, 失败张数)。"""
     item_id = await _reserve_id()
     pending_dir = _pending_root() / str(item_id)
     try:
         pending_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         logger.warning(f'{LOG_PREFIX} 创建待审目录失败 {pending_dir}: {exc}')
-        return None, '上传暂存失败：请检查插件数据目录的写入权限。', 0, 0
-    saved, failed, shrunk, write_error = await _stage_safely(item_id, image_refs, pending_dir)
+        return None, '上传暂存失败：请检查插件数据目录的写入权限。', 0
+    saved, failed, write_error = await _stage_safely(item_id, image_refs, pending_dir)
     if not saved:
         # 一张都没存下就清掉刚建的暂存目录：异常路径已在 _stage_safely 里清过，
         # 重复删除是无害的空操作，留下空目录则会随失败次数无限累积。
         await run_blocking(_remove_pending_dir, item_id)
-        return None, write_error or '图片读取不到，链接可能已过期，请直接把图片发出来再试一次。', failed, shrunk
+        return None, write_error or '图片读取不到，链接可能已过期，请直接把图片发出来再试一次。', failed
 
     item = {
         'id': item_id,
@@ -406,8 +402,8 @@ async def enqueue_upload(
         # 队列写不进去时必须清掉刚暂存的图片：_prune 只遍历 items，孤儿目录永远扫不到
         logger.warning(f'{LOG_PREFIX} 待审队列写入失败，回滚暂存目录 {pending_dir}: {exc}')
         await run_blocking(_remove_pending_dir, item_id)
-        return None, '上传排队失败：请检查插件数据目录的写入权限与磁盘剩余空间。', failed, shrunk
-    return item, None, failed, shrunk
+        return None, '上传排队失败：请检查插件数据目录的写入权限与磁盘剩余空间。', failed
+    return item, None, failed
 
 
 async def _submit_to_review(
@@ -433,7 +429,7 @@ async def _submit_to_review(
         await _safe_send(bot, _unset_target_text())
         return True
 
-    item, error, failed, shrunk = await enqueue_upload(
+    item, error, failed = await enqueue_upload(
         ev,
         kind=kind,
         target=target,
@@ -454,9 +450,7 @@ async def _submit_to_review(
 
     lines = [f'【{role_name}】已提交审核，共 {len(item["images"])} 张']
     if failed:
-        lines.append(f'其中 {failed} 张读取失败，已跳过')
-    if shrunk:
-        lines.append(f'{shrunk} 张原图较大，已等比压缩')
+        lines.append(f'其中 {failed} 张读取失败，已跳过（图片过大超过上传上限或链接已过期）')
     lines.append('审核通过后会自动加入图库，结果会在这里通知你')
     await _safe_send(bot, '\n'.join(lines))
     return True

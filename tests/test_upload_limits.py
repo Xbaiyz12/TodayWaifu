@@ -1,11 +1,11 @@
-"""上传图片的接收阈值：上传路径应比图库/发送路径宽松，但仍须有上限。
+"""上传图片的接收阈值：按原图保存，只拦「大到无法安全处理」的输入。
 
 背景：2026-09-27 一次「上传战双老婆图片 赛琳娜」6 张图里 3 张失败——1 张撞体积上限，
-2 张超宽壁纸（13670x7215 / 8681x4134）撞像素上限。这里锁定「上传放宽、其他路径
-保持严格」的契约。
+2 张超宽壁纸（13670x7215 / 8681x4134）撞像素上限。
 
-上传路径的实现是 `prepare_upload_image`：体积/边长超限时重编码而不是拒收，像素上限
-用独立的 `UPLOAD_MAX_PIXELS`；`detect_image_suffix` 与 `read_image_bytes` 默认仍按
+契约（2026-12 变更）：`prepare_upload_image` **不再压缩、缩放或转码**，用户传什么就存
+什么；体积上限只决定「多大的原图允许入库」，超出即整张拒收。像素上限仍用独立的
+`UPLOAD_MAX_PIXELS` 防解压炸弹；`detect_image_suffix` 与 `read_image_bytes` 默认按
 严格的 `MAX_IMAGE_PIXELS`，供图库与发送路径使用。
 """
 
@@ -43,15 +43,25 @@ class UploadLimitContractTests(unittest.TestCase):
             '上传上限必须比图库/发送路径更宽松，否则超宽壁纸照样传不上来',
         )
 
-    def test_upload_byte_limit_is_raised(self) -> None:
+    def test_upload_byte_limit_defaults_to_64mb(self) -> None:
         constants = (PACKAGE / 'constants.py').read_text(encoding='utf-8')
-        self.assertIn('UPLOAD_IMAGE_MAX_BYTES = 32 * 1024 * 1024', constants)
+        self.assertIn('UPLOAD_IMAGE_MAX_BYTES = 64 * 1024 * 1024', constants)
+        # 上限必须可调：原图不做压缩，用户只能通过调大这个上限来接受更大的图
+        config = (ROOT / 'config_default.py').read_text(encoding='utf-8')
+        self.assertIn("'DailyWifeUploadImageMaxMB'", config)
+        self.assertIn('upload_image_max_bytes', constants)
 
     def test_every_upload_entrypoint_passes_the_upload_limits(self) -> None:
-        for name in ('custom_role.py', 'loli.py', 'pgr.py'):
+        for name in ('custom_role.py', 'loli.py', 'pgr.py', 'review.py'):
             source = (PACKAGE / name).read_text(encoding='utf-8')
             self.assertIn('prepare_upload_image(', source, f'{name} 未走上传专用入口')
-            self.assertIn('UPLOAD_IMAGE_MAX_BYTES', source, f'{name} 未使用上传体积上限')
+            self.assertIn('upload_image_max_bytes', source, f'{name} 未使用可配置的上传体积上限')
+
+    def test_no_entrypoint_compresses_uploaded_images(self) -> None:
+        # 上传按原图保存：这条契约靠「不再出现压缩分支」保证，故源码层面直接锁死
+        module_source = IMAGE_INPUT.read_text(encoding='utf-8')
+        for token in ('_shrink_upload_image', 'UPLOAD_MAX_EDGE', 'UPLOAD_JPEG_QUALITIES'):
+            self.assertNotIn(token, module_source, f'上传路径仍在压缩图片：{token}')
 
     def test_detect_suffix_accepts_a_wider_limit(self) -> None:
         """2000 万像素：默认（图库路径）拒绝，显式放宽后通过。"""
@@ -71,19 +81,19 @@ class UploadLimitContractTests(unittest.TestCase):
                 '上传路径应接受超宽幅面',
             )
 
-    def test_prepare_upload_image_shrinks_rather_than_rejects(self) -> None:
-        """超宽原图走上传入口时应被重编码后接受，而不是直接判为不可用。"""
+    def test_prepare_upload_image_keeps_the_original_bytes(self) -> None:
+        """超宽原图应原样落盘：既不拒收，也不被重编码。"""
         module = _load_image_input()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'wide.jpg'
             Image.new('RGB', (5000, 4000), (12, 34, 56)).save(path, 'JPEG', quality=85)
+            payload = path.read_bytes()
             prepared = module.prepare_upload_image(str(path), UPLOAD_BYTES)
-            self.assertIsNotNone(prepared, '上传入口不应拒收可解码的超宽图片')
-            assert prepared is not None
-            data, suffix, shrunk = prepared
-            self.assertTrue(data)
-            self.assertEqual(suffix, '.jpg')
-            self.assertTrue(shrunk, '超长边应触发重编码')
+            self.assertEqual(
+                prepared,
+                (payload, '.jpg'),
+                '上传必须返回与源文件完全一致的原图字节',
+            )
 
     def test_upload_still_blocks_an_insane_pixel_count(self) -> None:
         """放宽不等于取消：仍然要拦住远超上传上限的尺寸（防解压炸弹）。"""

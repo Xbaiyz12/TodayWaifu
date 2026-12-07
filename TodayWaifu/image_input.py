@@ -188,19 +188,14 @@ def read_image_bytes(source: str, max_bytes: int) -> tuple[bytes, str] | None:
     return data, suffix
 
 
+# 上传路径只判定「能不能安全保存」，**绝不改动像素与编码**：用户上传的就是原图。
 # 引用消息带来的是对方发出去的**原图**（手机截图 4K 竖屏 PNG 常见 20MB 以上），
-# 而直发的同一张图已被平台压到几百 KB。若沿用「超过上限即拒收」，引用上传几乎必然
-# 失败，且失败提示还会误报成「消息里没带图片」。故上传路径单独放宽传输上限，
-# 超限时重编码为限定长边的 JPEG 再落盘。
+# 早期实现在超限时把它重编码成限定长边的 JPEG，画质、透明通道与动画都被无声丢弃，
+# 用户看到的就是「上传后变糊」。现在改为原样落盘，超限则整张拒收并由调用方提示。
 UPLOAD_DOWNLOAD_MAX_BYTES = 40 * 1024 * 1024
-# 解码上限（像素）：再大的图连解码都会长时间占住 CPU，直接拒收比压缩更合适
+# 解码上限（像素）：只拦防解压炸弹的极端尺寸，normal 尺寸不受影响。
+# 该值不能过小：50M 像素以内的图都按原图保存，超过则连解码都会长时间占住 CPU。
 UPLOAD_MAX_PIXELS = 50_000_000
-UPLOAD_MAX_EDGE = 2560
-UPLOAD_JPEG_QUALITIES = (90, 85, 80, 75)
-# 兜底缩小到多小为止：再小就只剩马赛克，不如让调用方按失败处理
-UPLOAD_MIN_EDGE = 128
-# Pillow 10 起重采样常量迁到 Image.Resampling；兼容旧版仍取模块级别名
-_RESAMPLE_LANCZOS = getattr(getattr(Image, 'Resampling', Image), 'LANCZOS', 1)
 _UPLOAD_DECODE_ERRORS = (
     OSError,
     ValueError,
@@ -215,18 +210,17 @@ def prepare_upload_image(
     max_bytes: int,
     *,
     download_max_bytes: int = UPLOAD_DOWNLOAD_MAX_BYTES,
-    max_edge: int = UPLOAD_MAX_EDGE,
-) -> tuple[bytes, str, bool] | None:
-    """取一张待落盘的图片：原图可用就原样保留，过大或过长则重编码后返回。
+) -> tuple[bytes, str] | None:
+    """取一张待落盘的图片：内容与编码保持原样，不做任何压缩或缩放。
 
-    返回 (数据, 后缀, 是否已压缩)；取不到或解码失败返回 None。
-    尺寸与体积都在限制内的图片原样返回，动图的帧与画质不会被无谓改写。
+    返回 (数据, 后缀)；取不到、体积超过 ``max_bytes``、像素数超限或解码失败返回 None。
+    后缀一律由内容探测得出，来源声明的扩展名不可信。
     """
-    # 传输上限取两者较大值：落盘上限可以比默认下载上限更宽松（例如管理员调大了
-    # UPLOAD_IMAGE_MAX_BYTES），此时若仍按 40MB 截断，更大的图会被提前判成「取不到」。
+    # 传输上限取两者较大值：落盘上限可以由管理员调大（见 upload_image_max_bytes），
+    # 此时若仍按 40MB 截断，更大的原图会被提前判成「取不到」，报错还会张冠李戴。
     limit = max(download_max_bytes, max_bytes)
     data = _fetch_image_bytes(source, limit)
-    if data is None:
+    if data is None or len(data) > max_bytes:
         return None
     try:
         with Image.open(BytesIO(data)) as probe:
@@ -235,47 +229,12 @@ def prepare_upload_image(
         return None
     if width <= 0 or height <= 0 or width * height > UPLOAD_MAX_PIXELS:
         return None
-    if len(data) <= max_bytes and max(width, height) <= max_edge:
-        suffix = detect_image_suffix(data, source)
-        if suffix not in IMAGE_EXTENSIONS:
-            return None
-        return data, suffix, False
-    shrunk = _shrink_upload_image(data, max_bytes, max_edge)
-    if shrunk is None:
+    # 像素上限按上传口径传入：默认的 MAX_IMAGE_PIXELS 更严格，直接用会把
+    # 2000 万像素这类正常但偏大的原图误判成「不是图片」。
+    suffix = detect_image_suffix(data, source, UPLOAD_MAX_PIXELS)
+    if suffix not in IMAGE_EXTENSIONS:
         return None
-    return shrunk[0], shrunk[1], True
-
-
-def _shrink_upload_image(data: bytes, max_bytes: int, max_edge: int) -> tuple[bytes, str] | None:
-    """把超限图片压成不超过 max_bytes 的 JPEG，长边不超过 max_edge。"""
-    try:
-        with Image.open(BytesIO(data)) as image:
-            # 动图只取首帧：落盘目标是抽卡时随机展示的静态立绘，保留整段动画
-            # 既无展示价值，也会让逐帧累加的解码量重新顶到上限
-            image.seek(0)
-            frame = image.convert('RGBA')
-    except _UPLOAD_DECODE_ERRORS:
-        return None
-    # JPEG 没有透明通道：先把 alpha 合成到白底，否则透明区域会变成黑块
-    canvas = Image.new('RGB', frame.size, (255, 255, 255))
-    canvas.paste(frame, mask=frame.split()[-1])
-    edge = max_edge
-    # 缩小下限不得高于调用方给的上限，否则小上限的场景（测试、缩略图）会一步都不缩
-    floor = min(max_edge, UPLOAD_MIN_EDGE)
-    while True:
-        working = canvas.copy()
-        # thumbnail 只缩不放：本身小于上限的图不会被放大
-        working.thumbnail((edge, edge), _RESAMPLE_LANCZOS)
-        for quality in UPLOAD_JPEG_QUALITIES:
-            buffer = BytesIO()
-            working.save(buffer, format='JPEG', quality=quality, optimize=True)
-            payload = buffer.getvalue()
-            if len(payload) <= max_bytes:
-                return payload, '.jpg'
-        # 质量降到底仍超限，说明像素本身太多：长边减半重试
-        if edge <= floor:
-            return None
-        edge = max(edge // 2, floor)
+    return data, suffix
 
 
 def image_hash_id(path: Path | str) -> str:

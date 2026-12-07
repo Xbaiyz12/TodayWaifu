@@ -195,9 +195,10 @@ LIST_FORWARD_THRESHOLD = 10
 CUSTOM_ROLE_ID_START = 900001
 
 
-# 上传图片的大小上限，与 MAX_IMAGE_RESPONSE_BYTES 保持一致：
-# 用户上传与插件下载走同一条存储链路，容量假设必须相同。
-UPLOAD_IMAGE_MAX_BYTES = 32 * 1024 * 1024
+# 上传图片的默认体积上限。上传按原图保存、不做压缩，因此这里只决定「多大的原图
+# 允许入库」；实际取值可由配置项 DailyWifeUploadImageMaxMB 覆盖（见 upload_image_max_bytes）。
+# 与 MAX_IMAGE_RESPONSE_BYTES 的一致性假设已不再成立：原图可以远大于下载缓存的容量口径。
+UPLOAD_IMAGE_MAX_BYTES = 64 * 1024 * 1024
 
 
 # 删除确认的有效期。窗口内可撤销误操作，超时即失效以避免待删状态长期驻留内存。
@@ -326,6 +327,19 @@ def _cfg_int(key: str, default: int = 0, minimum: int = 0) -> int:
         # OverflowError 覆盖 'inf' / '1e400' 这类写坏的数值：配置有问题时回落默认，
         # 不能让异常冒到命令处理链把整条指令打挂。
         return default
+
+
+def upload_image_max_bytes() -> int:
+    """上传图片的体积上限（字节），按配置 DailyWifeUploadImageMaxMB 换算。
+
+    上传按原图保存、不做任何压缩，因此这个值决定的是「多大的原图允许入库」：
+    调大即可接受更大的无损截图/PNG；超出则整张拒收，而不是悄悄压成 JPEG。
+    配置为 0 或非法值时回落到 UPLOAD_IMAGE_MAX_BYTES。
+    """
+    megabytes = _cfg_int('DailyWifeUploadImageMaxMB', 64)
+    if megabytes <= 0:
+        return UPLOAD_IMAGE_MAX_BYTES
+    return megabytes * 1024 * 1024
 
 
 def _cfg_probability(key: str, default: float = 0.0) -> float:

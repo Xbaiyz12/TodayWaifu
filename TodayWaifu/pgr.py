@@ -15,7 +15,7 @@ from .points import _add_points, _get_balance, _spend_points
 from .review import _submit_to_review, move_staged_images
 from .shared import (
     LOG_PREFIX,
-    UPLOAD_IMAGE_MAX_BYTES,
+    upload_image_max_bytes,
     Bot,
     Path,
     Event,
@@ -66,15 +66,13 @@ def _unique_pgr_image_path(role_dir: Path, suffix: str, index: int) -> Path:
         counter += 1
 
 
-def _save_pgr_image(role_dir: Path, source: str, index: int) -> tuple[Path, bool] | None:
-    # 引用消息带的是原图（常见 20MB+），超限时重编码而不是拒收；
-    # 来源根本不是图片时仍返回 None，由调用方计入失败，不影响同批其余图片的落盘
-    image_data = prepare_upload_image(source, UPLOAD_IMAGE_MAX_BYTES)
+def _save_pgr_image(role_dir: Path, source: str, index: int) -> Path | None:
+    # 上传保存原图，不做压缩；来源不是图片或超过上传体积上限时返回 None，
+    # 由调用方计入失败，不影响同批其余图片的落盘
+    image_data = prepare_upload_image(source, upload_image_max_bytes())
     if image_data is None:
         return None
-    data, suffix, shrunk = image_data
-    if shrunk:
-        logger.info(f'{LOG_PREFIX} 战双原图超限，已压缩后保存: {len(data)} 字节 -> {suffix}')
+    data, suffix = image_data
     path = _unique_pgr_image_path(role_dir, suffix, index)
     try:
         path.write_bytes(data)
@@ -82,8 +80,7 @@ def _save_pgr_image(role_dir: Path, source: str, index: int) -> tuple[Path, bool
         # 单张写盘失败只算这张失败：抛出去会让整批中断，且调用方的缓存失效语句被执行不到
         logger.warning(f'{LOG_PREFIX} 战双图片写入失败 {path}: {exc}')
         return None
-    # 与类型标注一致地返回 (路径, 是否压缩)：调用方据此统计「原图较大已压缩」的张数
-    return path, shrunk
+    return path
 
 
 async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
@@ -125,18 +122,14 @@ async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
 
     saved: list[Path] = []
     failed = 0
-    shrunk_count = 0
     # 单张失败不中断整批：附件中可能混有非图片内容或超出体积上限的图片，已成功的部分仍应
     # 落盘并回报，失败数量单独统计后附在结果里
     for index, image_ref in enumerate(image_refs, 1):
-        result = await run_blocking(_save_pgr_image, role_dir, image_ref, index)
-        if result is None:
+        path = await run_blocking(_save_pgr_image, role_dir, image_ref, index)
+        if path is None:
             failed += 1
         else:
-            path, shrunk = result
             saved.append(path)
-            if shrunk:
-                shrunk_count += 1
 
     if not saved:
         return await _safe_send(
@@ -153,10 +146,7 @@ async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
         f'图片ID：{", ".join(image_ids)}',
     ]
     if failed:
-        lines.append(f'失败：{failed} 张')
-    # 引用原图超限时会被等比压缩后落盘，明说才不会让用户以为画质被无故改动
-    if shrunk_count:
-        lines.append(f'其中 {shrunk_count} 张原图较大，已等比压缩后保存')
+        lines.append(f'失败：{failed} 张（图片过大超过上传上限，或链接已过期）')
     await _safe_send(bot, '\n'.join(lines))
 
 
