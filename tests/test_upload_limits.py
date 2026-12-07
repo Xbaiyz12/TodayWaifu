@@ -36,6 +36,46 @@ def _load_image_input() -> ModuleType:
     return module
 
 
+def _constant_value(name: str) -> int:
+    """从 constants.py 的顶层赋值取出数值（只接受字面量算术表达式）。
+
+    直接断言源码里的字符串会把「格式化写法」也锁死；取值后再比数值，
+    改的是默认值本身才失败。
+    """
+    tree = ast.parse(CONSTANTS.read_text(encoding='utf-8-sig'))
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and target.id == name:
+            return eval(compile(ast.Expression(node.value), str(CONSTANTS), 'eval'), {}, {})  # noqa: S307
+    raise AssertionError(f'{name} 未在 constants.py 中定义')
+
+
+def _upload_call_passes_config_limits(path: Path) -> bool:
+    """判定文件是否用配置值作上传体积上限。
+
+    只看源码里出没出现 `upload_image_max_bytes` 会被 import 行满足，故按 AST 检查：
+    文件里必须有该函数的调用，且每处 `prepare_upload_image` 的第二个实参都不是
+    硬编码常量（允许直接调用，也允许先取到局部变量再传入）。
+    """
+    tree = ast.parse(path.read_text(encoding='utf-8-sig'))
+    configured = any(
+        isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'upload_image_max_bytes'
+        for node in ast.walk(tree)
+    )
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and len(node.args) >= 2
+        and (getattr(node.func, 'id', None) or getattr(node.func, 'attr', None)) == 'prepare_upload_image'
+    ]
+    if not configured or not calls:
+        return False
+    return all(not isinstance(call.args[1], ast.Constant) for call in calls)
+
+
 def _load_upload_limit(configured: int):
     """从 constants.py 抽出 upload_image_max_bytes 并注入配置桩。
 
@@ -51,8 +91,8 @@ def _load_upload_limit(configured: int):
     module = ast.Module(body=[node], type_ignores=[])
     ast.fix_missing_locations(module)
     namespace = {
-        'UPLOAD_IMAGE_MAX_BYTES': 64 * 1024 * 1024,
-        '_UPLOAD_IMAGE_MAX_MB_CEILING': 512,
+        'UPLOAD_IMAGE_MAX_BYTES': _constant_value('UPLOAD_IMAGE_MAX_BYTES'),
+        '_UPLOAD_IMAGE_MAX_MB_CEILING': _constant_value('_UPLOAD_IMAGE_MAX_MB_CEILING'),
         '_cfg_int': lambda key, default=0, minimum=0: configured,
     }
     exec(compile(module, str(CONSTANTS), 'exec'), namespace)  # noqa: S102
@@ -64,14 +104,15 @@ class UploadLimitConfigTests(unittest.TestCase):
 
     def test_zero_or_invalid_falls_back_to_default(self) -> None:
         # 0 在界面上是「填坏了」而不是「不限制」：无上限会让取图按 GB 预分配缓冲
-        self.assertEqual(_load_upload_limit(0)(), 64 * 1024 * 1024)
+        self.assertEqual(_load_upload_limit(0)(), _constant_value('UPLOAD_IMAGE_MAX_BYTES'))
 
     def test_configured_value_is_honored(self) -> None:
         self.assertEqual(_load_upload_limit(128)(), 128 * 1024 * 1024)
 
     def test_absurd_value_is_clamped_to_ceiling(self) -> None:
         # 手改 config.json 可以绕过界面的 max=512，这里必须再夹一次
-        self.assertEqual(_load_upload_limit(100_000)(), 512 * 1024 * 1024)
+        ceiling = _constant_value('_UPLOAD_IMAGE_MAX_MB_CEILING')
+        self.assertEqual(_load_upload_limit(100_000)(), ceiling * 1024 * 1024)
 
 
 class UploadLimitContractTests(unittest.TestCase):
@@ -84,18 +125,19 @@ class UploadLimitContractTests(unittest.TestCase):
         )
 
     def test_upload_byte_limit_defaults_to_64mb(self) -> None:
-        constants = (PACKAGE / 'constants.py').read_text(encoding='utf-8')
-        self.assertIn('UPLOAD_IMAGE_MAX_BYTES = 64 * 1024 * 1024', constants)
+        self.assertEqual(_constant_value('UPLOAD_IMAGE_MAX_BYTES'), 64 * 1024 * 1024)
         # 上限必须可调：原图不做压缩，用户只能通过调大这个上限来接受更大的图
         config = (ROOT / 'config_default.py').read_text(encoding='utf-8')
         self.assertIn("'DailyWifeUploadImageMaxMB'", config)
-        self.assertIn('upload_image_max_bytes', constants)
+        self.assertIn('upload_image_max_bytes', CONSTANTS.read_text(encoding='utf-8'))
 
     def test_every_upload_entrypoint_passes_the_upload_limits(self) -> None:
         for name in ('custom_role.py', 'loli.py', 'pgr.py', 'review.py'):
-            source = (PACKAGE / name).read_text(encoding='utf-8')
-            self.assertIn('prepare_upload_image(', source, f'{name} 未走上传专用入口')
-            self.assertIn('upload_image_max_bytes', source, f'{name} 未使用可配置的上传体积上限')
+            path = PACKAGE / name
+            self.assertTrue(
+                _upload_call_passes_config_limits(path),
+                f'{name} 的 prepare_upload_image 第二个实参必须是 upload_image_max_bytes()',
+            )
 
     def test_no_entrypoint_compresses_uploaded_images(self) -> None:
         # 上传按原图保存：这条契约靠「不再出现压缩分支」保证，故源码层面直接锁死

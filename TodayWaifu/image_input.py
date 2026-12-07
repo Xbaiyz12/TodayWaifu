@@ -111,9 +111,9 @@ def detect_image_suffix(data: bytes, source: str, max_pixels: int = MAX_IMAGE_PI
 def _fetch_image_bytes(source: str, max_bytes: int) -> bytes | None:
     """按来源取回不超过 max_bytes 的原始字节，只做传输层判定，不校验图片内容。
 
-    抽出来是为了让「读进来」与「判定能不能用」解耦：上传路径需要在超限时改走
-    重编码而不是直接拒收，两者共用同一套取数逻辑才不会出现「一处支持 URL、
-    另一处只认本地路径」这类漂移。
+    抽出来是为了让「读进来」与「判定能不能用」解耦：上传路径要复用同一套取数逻辑
+    （URL / base64 / 本地路径），才不会出现「一处支持 URL、另一处只认本地路径」这类漂移。
+    超限一律返回 None，由调用方按「这一张失败」处理——上传不做任何重编码。
     """
     # 统一的失败语义：任何一项不可用（空来源、超限、网络或文件错误）
     # 都返回 None 而不抛异常，由调用方计入单张失败并继续处理同批其他图片。
@@ -191,12 +191,12 @@ def read_image_bytes(source: str, max_bytes: int) -> tuple[bytes, str] | None:
 
 
 # 上传路径只判定「能不能安全保存」，**绝不改动像素与编码**：用户上传的就是原图。
-# 引用消息带来的是对方发出去的**原图**（手机截图 4K 竖屏 PNG 常见 20MB 以上），
+# 引用消息带来的是对方发出去的**原图**（手机截图 4K 竖屏 PNG 常见 20MB 以上）；
 # 早期实现在超限时把它重编码成限定长边的 JPEG，画质、透明通道与动画都被无声丢弃，
 # 用户看到的就是「上传后变糊」。现在改为原样落盘，超限则整张拒收并由调用方提示。
-UPLOAD_DOWNLOAD_MAX_BYTES = 40 * 1024 * 1024
-# 解码上限（像素）：只拦防解压炸弹的极端尺寸，normal 尺寸不受影响。
-# 该值不能过小：50M 像素以内的图都按原图保存，超过则连解码都会长时间占住 CPU。
+#
+# 下面这个像素上限只拦「防解压炸弹」的极端尺寸，正常尺寸不受影响；不能设得过小，
+# 否则一张 5000x4000 的正常壁纸就会被判成不可用。
 UPLOAD_MAX_PIXELS = 50_000_000
 _UPLOAD_DECODE_ERRORS = (
     OSError,
@@ -213,10 +213,9 @@ def prepare_upload_image(source: str, max_bytes: int) -> tuple[bytes, str] | Non
     返回 (数据, 后缀)；取不到、体积超过 ``max_bytes``、像素数超限或解码失败返回 None。
     后缀一律由内容探测得出，来源声明的扩展名不可信。
     """
-    # 传输上限取两者较大值：落盘上限可以由管理员调大（见 upload_image_max_bytes），
-    # 此时若仍按 40MB 截断，更大的原图会被提前判成「取不到」，报错还会张冠李戴。
-    limit = max(UPLOAD_DOWNLOAD_MAX_BYTES, max_bytes)
-    data = _fetch_image_bytes(source, limit)
+    # 取数上限直接等于落盘上限：前者若留一个更大的「传输下限」，把配置调小就不会
+    # 真正限制内存（base64 仍会按那个更大的值放行到解码前预判），拒收也发生在读完之后。
+    data = _fetch_image_bytes(source, max_bytes)
     if data is None or len(data) > max_bytes:
         return None
     try:

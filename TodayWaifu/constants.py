@@ -340,7 +340,7 @@ def upload_image_max_bytes() -> int:
 
     上传按原图保存、不做任何压缩，因此这个值决定的是「多大的原图允许入库」：
     调大即可接受更大的无损截图/PNG；超出则整张拒收，而不是悄悄压成 JPEG。
-    配置为 0、非法或超过硬顶时回落到默认值 / 硬顶。
+    配置为 0 或无法解析时回落默认值，超过硬顶则按硬顶计。
     """
     megabytes = _cfg_int('DailyWifeUploadImageMaxMB', 64)
     if megabytes <= 0:

@@ -143,11 +143,14 @@ class SenderEncodingWiringTests(unittest.TestCase):
         self.assertIn('if IS_UPLOAD:', message_fn)
         self.assertIn('return MessageSegment.image(data)', message_fn)
 
-    def test_local_path_helper_reads_and_encodes_off_loop(self) -> None:
+    def test_local_path_helper_reads_compresses_and_encodes_off_loop(self) -> None:
         source = SENDERS.read_text(encoding='utf-8')
         fn = source[source.index('async def _image_message_from_path(') :]
         fn = fn[: fn.index('\n\n\n')]
         self.assertIn('run_blocking(read_file_bytes_cached, path)', fn)
+        # 上传存的是原图（几十 MB 也可能），发送前必须按「角色图片最大体积」压一遍：
+        # 审核通知整批发不出去时待审条目会被丢弃，等于「上传成功却进不了审核」。
+        self.assertIn('run_blocking(_shrink_image_sync, data)', fn)
 
     def test_hot_path_senders_no_longer_build_image_segments_inline(self) -> None:
         # `MessageSegment.image(` 出现在这三个热路径中即代表编码回到事件循环，

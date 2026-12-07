@@ -181,12 +181,17 @@ async def _image_message(data: bytes) -> Message:
 
 
 async def _image_message_from_path(path: Path) -> Message:
-    """由本地文件构造图片消息段；读盘与编码均在插件线程池内完成。
+    """由本地文件构造图片消息段；读盘、压缩与编码均在插件线程池内完成。
 
     列图类命令会连续构造大量此类消息段，任一环节留在事件循环上，都会按图片数量累积成
     可感知的卡顿，故此处不接受任何在循环内完成的简化实现。
+
+    这里必须过一遍 `_shrink_image_sync`：入库的可能是几十 MB 的原图（上传不再压缩），
+    而发送走的是平台通道，原样塞进去会被协议端拒收。审核通知尤其依赖这一点——整批图
+    发不出去时待审条目会被丢弃，等于「上传成功却永远进不了审核」。
     """
-    return await _image_message(await run_blocking(read_file_bytes_cached, path))
+    data = await run_blocking(read_file_bytes_cached, path)
+    return await _image_message(await run_blocking(_shrink_image_sync, data))
 
 
 async def _acquire_gallery_image(image_url: str) -> bytes:

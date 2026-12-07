@@ -286,14 +286,23 @@ def _stage_images(image_refs: tuple[str, ...], dest: Path) -> tuple[list[str], i
     # 与上传入口同一口径：按原图暂存，不压缩，审核人看到的就是上传者发的那张。
     saved: list[str] = []
     failed = 0
+    # 上限在循环外取一次：同一批图共用一个上限，避免每张都去读一遍配置
+    max_bytes = upload_image_max_bytes()
     for index, ref in enumerate(image_refs, 1):
-        result = prepare_upload_image(ref, upload_image_max_bytes())
+        result = prepare_upload_image(ref, max_bytes)
         if result is None:
             failed += 1
             continue
         data, suffix = result
         path = dest / f'{index}{suffix}'
-        path.write_bytes(data)
+        try:
+            path.write_bytes(data)
+        except OSError as exc:
+            # 单张写盘失败只丢这一张：抛出会让整批暂存失败，连已经写好的图也一并回滚，
+            # 上传者看到的是「全部失败」，与实际情况不符。
+            logger.warning(f'{LOG_PREFIX} 待审图片写入失败 {path}: {exc}')
+            failed += 1
+            continue
         saved.append(str(path))
     return saved, failed
 
