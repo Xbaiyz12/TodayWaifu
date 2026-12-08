@@ -126,6 +126,11 @@ class DivorceScopeTests(unittest.TestCase):
             start = source.index(f'async def {fn}(')
             end = source.find('\nasync def ', start + 1)
             block = source[start : end if end >= 0 else None]
+            if kind == 'husband':
+                # 裸词「老公离婚」不写死鸣潮：出入口跟随本群默认游戏，具体池由解析函数给出
+                # （解析规则本身由 test_husband_follows_group_game 覆盖）
+                self.assertIn('husband_target_for_event(', block, f'{fn} 未跟随本群默认游戏')
+                continue
             self.assertIn(f"'{kind}'", block, f'{fn} 未按模式调用 _send_divorce')
 
     def test_divorced_state_takes_precedence_over_old_transfer_flags(self) -> None:

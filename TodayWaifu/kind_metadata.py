@@ -309,3 +309,13 @@ def husband_game_label(kind: str) -> str:
         if item == kind:
             return label
     return HUSBAND_GAME
+
+
+def husband_kind_for_wife_mode(mode: str) -> str:
+    """「今日老婆」当前生效的游戏（wife 模式名）→ 同游戏的老公池。
+
+    「设置本群老婆」只存一个游戏名，而「今日老公」要与它共用这份设置，就需要这层换算：
+    `endfield` → `endfield_husband`。未知模式经 `default_wife_game_label` 落到鸣潮，
+    与 `default_wife_mode` 的回落口径一致——设置坏掉不该让「今日老公」抽不出人。
+    """
+    return HUSBAND_GAME_MODES.get(default_wife_game_label(mode), HUSBAND_GAME_MODES[HUSBAND_GAME])

@@ -86,10 +86,11 @@ class AssignHusbandTests(unittest.TestCase):
 
     def test_husband_assign_commands_have_prefix_and_usage_handlers(self) -> None:
         source = _source(DAILY_PATH)
-        # 老公命令挂在独立的 SV 上，靠 _assign_target_from_command 反查具体游戏
-        self.assertRegex(source, r"@assign_husband_sv\.on_prefix\(\s*_HUSBAND_ASSIGN_WORDS")
-        self.assertRegex(source, r"@assign_husband_sv\.on_fullmatch\(\s*_HUSBAND_ASSIGN_WORDS")
-        self.assertIn("_assign_target_from_command(getattr(ev, 'command', ''), 'husband')", source)
+        # 老公命令挂在独立的 SV 上，靠 husband_target_for_event 反查具体游戏
+        self.assertRegex(source, r'@assign_husband_sv\.on_prefix\(\s*_HUSBAND_ASSIGN_WORDS')
+        self.assertRegex(source, r'@assign_husband_sv\.on_fullmatch\(\s*_HUSBAND_ASSIGN_WORDS')
+        # 两条入口都要走同一个解析函数：显式游戏名优先、裸词跟随本群默认游戏
+        self.assertEqual(source.count('_send_assign_husband(bot, ev, husband_target_for_event(ev'), 2)
 
     def test_help_lists_assign_husband(self) -> None:
         data = json.loads(_source(HELP_PATH))

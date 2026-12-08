@@ -86,6 +86,7 @@ from .shared import (
     _send_member_daily_image,
     _get_event_target_user_id,
     _get_other_daily_wife_name,
+    husband_kind_for_wife_mode,
     _send_marry_member_result_image,
 )
 from .constants import _cfg_int
@@ -1116,14 +1117,14 @@ async def daily_wife_list(bot: Bot, ev: Event) -> None:
 
 
 @default_game_view_sv.on_fullmatch(
-    ('默认老婆', '查看默认老婆', '默认老婆游戏'),
+    ('默认老婆', '查看默认老婆', '默认老婆游戏', '默认游戏', '查看默认游戏'),
     block=True,
-    to_ai="""查看「今日老婆」当前默认抽取哪个游戏，以及可切换的作品列表。
-    当用户询问“默认老婆是哪个游戏”“怎么改默认老婆”时调用。
+    to_ai="""查看默认抽取哪个游戏，以及可切换的作品列表（老婆与老公共用这一份设置）。
+    当用户询问“默认老婆是哪个游戏”“默认抽哪个游戏”“怎么改默认”时调用。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['查询默认老婆对应的游戏（配置项 DailyWifeDefaultGame）'],
+    covers=['查询默认老婆/老公对应的游戏（配置项 DailyWifeDefaultGame）'],
     aliases=['今日老婆·默认老婆'],
 )
 async def default_wife_game_view(bot: Bot, ev: Event) -> None:
@@ -1140,21 +1141,22 @@ async def default_wife_game_view(bot: Bot, ev: Event) -> None:
     if effective != configured:
         lines.append(f'（配置为{default_wife_game_label(configured)}，但该作品未启用，已回落到鸣潮）')
     lines.append(f'可选：{" / ".join(DEFAULT_WIFE_GAME_MODES)}')
+    lines.append('老婆和老公都按这个游戏抽（今天抽哪家 = 这个设置 + 命令里写的游戏名）')
     lines.append('修改本群：设置本群老婆 终末地（群主/群管理）')
     lines.append('修改全服默认：设置默认老婆 异环')
     await _safe_send(bot, '\n'.join(lines))
 
 
 @default_game_sv.on_prefix(
-    ('设置默认老婆', '默认老婆设置', '切换默认老婆'),
+    ('设置默认老婆', '默认老婆设置', '切换默认老婆', '设置默认老公', '设置默认游戏', '切换默认游戏'),
     block=True,
-    to_ai="""把「今日老婆」默认抽取的游戏改成指定作品，立即生效。
+    to_ai="""把默认抽取的游戏改成指定作品，立即生效。这是全服设置，老婆与老公共用。
     仅当用户明确要切换默认游戏时调用；不能用于抽取角色。
     Args:
         text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城。
     """,
-    covers=['修改默认老婆对应的游戏（写入 DailyWifeDefaultGame，立即生效）'],
-    aliases=['今日老婆·设置默认老婆'],
+    covers=['修改默认老婆/老公对应的游戏（写入 DailyWifeDefaultGame，立即生效）'],
+    aliases=['今日老婆·设置默认老婆', '今日老婆·设置默认老公'],
 )
 async def default_wife_game_set(bot: Bot, ev: Event) -> None:
     raw = str(ev.text or '').strip().strip('"“”‘’')
@@ -1172,7 +1174,7 @@ async def default_wife_game_set(bot: Bot, ev: Event) -> None:
     # 这里只改了全服默认：按全局口径算生效值，不能读本群覆盖，否则本群已单独设置时
     # 提示会拿别人的值当结果
     effective = _default_wife_mode()
-    text = f'全服默认老婆已设置为：{raw}'
+    text = f'全服默认游戏已设置为：{raw}（「今日老婆」与「今日老公」都抽它）'
     # 设置了却抽不到是常见的困惑来源：当场说明会回落到哪个作品，比让用户自己试更省事
     if default_wife_game_label(effective) != raw:
         text += f'\n注意：{raw}当前未启用，抽取时会回落到{default_wife_game_label(effective)}；请先在控制台开启它'
@@ -1182,7 +1184,10 @@ async def default_wife_game_set(bot: Bot, ev: Event) -> None:
 # 裸命令兜底：core 的 prefix 匹配要求消息严格长于命令词（trigger._check_prefix），
 # 只发「设置默认老婆」不跟游戏名时不会命中任何触发器，看起来像机器人没反应。
 # 同一处理器再登记一份 fullmatch，让「没带参数」也能拿到可选列表。
-default_game_sv.on_fullmatch(('设置默认老婆', '默认老婆设置', '切换默认老婆'), block=True)(default_wife_game_set)
+default_game_sv.on_fullmatch(
+    ('设置默认老婆', '默认老婆设置', '切换默认老婆', '设置默认老公', '设置默认游戏', '切换默认游戏'),
+    block=True,
+)(default_wife_game_set)
 
 
 def _can_edit_group_game(ev: Event) -> bool:
@@ -1208,14 +1213,14 @@ def _group_game_argument(ev: Event) -> str:
 
 
 @group_game_view_sv.on_fullmatch(
-    ('本群默认老婆', '本群老婆游戏', '查看本群默认老婆'),
+    ('本群默认老婆', '本群老婆游戏', '查看本群默认老婆', '本群默认游戏', '查看本群默认游戏'),
     block=True,
-    to_ai="""查看本群「今日老婆」默认抽取哪个游戏（不传参数）。
+    to_ai="""查看本群默认抽取哪个游戏（老婆与老公共用这一份设置，不传参数）。
     当用户问“本群默认老婆是什么”“这个群抽哪个游戏”时调用。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['查询本群「今日老婆」对应的游戏（群级覆盖，未设置时跟随全服）'],
+    covers=['查询本群默认游戏（群级覆盖，未设置时跟随全服）'],
     aliases=['今日老婆·本群默认老婆'],
 )
 async def group_wife_game_view(bot: Bot, ev: Event) -> None:
@@ -1228,7 +1233,7 @@ async def group_wife_game_view(bot: Bot, ev: Event) -> None:
         )
     override = group_game_raw(group_id)
     effective = _default_wife_mode(group_id)
-    lines = [f'本群默认老婆：{default_wife_game_label(effective)}']
+    lines = [f'本群默认游戏：{default_wife_game_label(effective)}（今日老婆与今日老公都抽它）']
     if override:
         lines.append(f'（本群单独设置；全服默认：{global_label}）')
     else:
@@ -1242,15 +1247,15 @@ async def group_wife_game_view(bot: Bot, ev: Event) -> None:
 
 
 @group_game_sv.on_prefix(
-    ('设置本群老婆', '设置本群默认老婆', '本群老婆设置'),
+    ('设置本群老婆', '设置本群默认老婆', '本群老婆设置', '设置本群老公', '设置本群游戏', '设置本群默认游戏'),
     block=True,
-    to_ai="""把本群「今日老婆」默认抽取的游戏改成指定作品，只影响当前群。
+    to_ai="""把本群默认抽取的游戏改成指定作品，只影响当前群。老婆与老公共用这份设置。
     仅当用户明确要切换本群的默认游戏时调用；不能用于抽取角色。
     Args:
         text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城；填「默认」则恢复跟随全服。
     """,
-    covers=['修改本群「今日老婆」默认游戏（群主/群管理员，只影响当前群）'],
-    aliases=['今日老婆·设置本群老婆'],
+    covers=['修改本群默认游戏（群主/群管理员，只影响当前群；老婆与老公都按它抽）'],
+    aliases=['今日老婆·设置本群老婆', '今日老婆·设置本群老公'],
 )
 async def group_wife_game_set(bot: Bot, ev: Event) -> None:
     options = ' / '.join(DEFAULT_WIFE_GAME_MODES)
@@ -1265,8 +1270,7 @@ async def group_wife_game_set(bot: Bot, ev: Event) -> None:
         current = default_wife_game_label(_default_wife_mode(group_id))
         return await _safe_send(
             bot,
-            f'只有群主、群管理员（或机器人主人/超管）能改本群默认老婆。\n'
-            f'本群当前：{current}\n查看设置：本群默认老婆',
+            f'只有群主、群管理员（或机器人主人/超管）能改本群默认老婆。\n本群当前：{current}\n查看设置：本群默认老婆',
         )
 
     raw = _group_game_argument(ev)
@@ -1287,10 +1291,10 @@ async def group_wife_game_set(bot: Bot, ev: Event) -> None:
 
     if not label:
         global_label = default_wife_game_label(default_wife_mode(str(_cfg('DailyWifeDefaultGame') or '')))
-        return await _safe_send(bot, f'已恢复跟随全服默认：本群「今日老婆」现在抽{global_label}')
+        return await _safe_send(bot, f'已恢复跟随全服默认：本群「今日老婆」与「今日老公」现在都抽{global_label}')
 
     effective = _default_wife_mode(group_id)
-    text = f'本群默认老婆已设置为：{label}'
+    text = f'本群默认游戏已设置为：{label}（「今日老婆」与「今日老公」都抽它）'
     # 设置了却抽不到是常见的困惑来源：当场说明会回落到哪个作品，比让用户自己试更省事
     if default_wife_game_label(effective) != label:
         text += f'\n注意：{label}当前未启用，抽取时会回落到{default_wife_game_label(effective)}；请先在控制台开启它'
@@ -1301,7 +1305,7 @@ async def group_wife_game_set(bot: Bot, ev: Event) -> None:
 # 裸命令兜底：core 的 prefix 匹配要求消息严格长于命令词，只发「设置本群老婆」不会命中
 # 任何触发器，看起来像机器人没反应。同一处理器再登记 fullmatch，让「没带参数」也能拿到用法。
 group_game_sv.on_fullmatch(
-    ('设置本群老婆', '设置本群默认老婆', '本群老婆设置'),
+    ('设置本群老婆', '设置本群默认老婆', '本群老婆设置', '设置本群老公', '设置本群游戏', '设置本群默认游戏'),
     block=True,
 )(group_wife_game_set)
 
@@ -1347,6 +1351,24 @@ def _assign_target_from_command(command: str, fallback: str = 'wife') -> str:
     return matched[1] if matched else fallback
 
 
+def husband_target_for_event(ev: Event, command: str) -> str:
+    """老公命令该用哪个池：命令里写明游戏名就以它为准，裸词跟随本群/全服默认游戏。
+
+    「今日老公」「老公列表」「分配老公」「老公离婚」这些不带游戏名的历史写法，与
+    「今日老婆」共用同一份设置（`设置本群老婆`）：群设成终末地，两个称呼都落在终末地，
+    不再出现「老婆抽终末地、老公抽鸣潮」的割裂。带游戏名的写法（`今日异环老公`）
+    仍然只认自己写的那个池，否则用户明确的指定会被群设置改掉。
+
+    取的是 `_default_wife_mode` 的**生效值**而非原始设置：某个作品被 `启用今日X老婆`
+    关掉时，设置界面已经提示「会回落到鸣潮」，那么「今日老公」也得回落到鸣潮老公，
+    否则群主看到的提示与实际抽取不一致。
+    """
+    explicit = _assign_target_from_command(command, '')
+    if explicit:
+        return explicit
+    return husband_kind_for_wife_mode(_default_wife_mode(ev.group_id))
+
+
 @assign_wife_sv.on_prefix(
     _ASSIGN_WORDS,
     block=True,
@@ -1383,15 +1405,15 @@ async def assign_wife_usage(bot: Bot, ev: Event) -> None:
     block=True,
     to_ai="""为指定用户分配今日老公。
     当管理员或用户说“给某人分配老公”“分配今日老公 @某人 角色名”“分配异环老公 @某人 角色名”时调用。
-    带游戏名的写法只从该游戏的老公池里取角色；不带时按鸣潮。
+    带游戏名的写法只从该游戏的老公池里取角色；不带时跟随本群默认游戏。
     Args:
         text: 分配参数，通常包含目标用户和老公名，例如“@用户 忌炎”。
     """,
-    covers=['机器人主人为指定用户分配今日老公（含角色名，支持按游戏分配）'],
+    covers=['机器人主人为指定用户分配今日老公（含角色名，支持按游戏分配，裸词跟随本群默认游戏）'],
     aliases=['今日老婆·分配老公'],
 )
 async def assign_husband(bot: Bot, ev: Event) -> None:
-    await _send_assign_husband(bot, ev, _assign_target_from_command(getattr(ev, 'command', ''), 'husband'))
+    await _send_assign_husband(bot, ev, husband_target_for_event(ev, getattr(ev, 'command', '')))
 
 
 @assign_husband_sv.on_fullmatch(
@@ -1399,14 +1421,15 @@ async def assign_husband(bot: Bot, ev: Event) -> None:
     block=True,
     to_ai="""显示分配今日老公的用法。
     当用户只说“分配老公”但没有提供目标或角色名时调用。
+    不带游戏名的“分配老公”跟随本群默认游戏。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['「分配老公」的用法说明（含按游戏分配）'],
+    covers=['「分配老公」的用法说明（含按游戏分配，裸词跟随本群默认游戏）'],
     aliases=['今日老婆·分配老公用法'],
 )
 async def assign_husband_usage(bot: Bot, ev: Event) -> None:
-    await _send_assign_husband(bot, ev, _assign_target_from_command(getattr(ev, 'command', ''), 'husband'))
+    await _send_assign_husband(bot, ev, husband_target_for_event(ev, getattr(ev, 'command', '')))
 
 
 def _husband_words(template: str, legacy: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -1443,7 +1466,7 @@ _HUSBAND_LIST_WORDS = tuple(
 async def daily_husband_prefix(bot: Bot, ev: Event) -> None:
     if not _husband_available():
         return
-    mode = _assign_target_from_command(getattr(ev, 'command', ''), 'husband')
+    mode = husband_target_for_event(ev, getattr(ev, 'command', ''))
     specified_name = str(ev.text or '').strip()
     if specified_name == '列表':
         return await _send_wife_list(bot, ev, mode=mode)
@@ -1460,18 +1483,17 @@ async def daily_husband_prefix(bot: Bot, ev: Event) -> None:
     block=True,
     to_ai="""随机抽取当前用户今天的老公。
     当用户说“今日老公”“今日异环老公”“我今天老公是谁”且没有指定角色名时调用。
+    不带游戏名的“今日老公”跟随本群默认游戏（与“今日老婆”同一份设置）。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['按游戏抽取男角色（鸣潮/异环/战双/终末地/白银之城各自一个池）'],
+    covers=['按游戏抽取男角色（鸣潮/异环/战双/终末地/白银之城各自一个池，裸词跟随本群默认游戏）'],
     aliases=['今日老婆·抽老公', '今日老婆·今日老公'],
 )
 async def daily_husband_full(bot: Bot, ev: Event) -> None:
     if not _husband_available():
         return
-    await _send_daily_wife(
-        bot, ev, mode=_assign_target_from_command(getattr(ev, 'command', ''), 'husband'), specified_name=''
-    )
+    await _send_daily_wife(bot, ev, mode=husband_target_for_event(ev, getattr(ev, 'command', '')), specified_name='')
 
 
 @husband_list_sv.on_fullmatch(
@@ -1479,16 +1501,17 @@ async def daily_husband_full(bot: Bot, ev: Event) -> None:
     block=True,
     to_ai="""查看可抽取的老公角色列表。
     当用户询问“老公列表”“异环老公列表”“有哪些老公可以抽”时调用。
+    不带游戏名的“老公列表”跟随本群默认游戏。
     Args:
         text: 无需参数，留空。
     """,
-    covers=['按游戏查看可抽取的男角色名单与今日已抽取记录'],
+    covers=['按游戏查看可抽取的男角色名单与今日已抽取记录（裸词跟随本群默认游戏）'],
     aliases=['今日老婆·老公列表', '今日老婆·可抽老公'],
 )
 async def daily_husband_list(bot: Bot, ev: Event) -> None:
     if not _husband_available():
         return
-    await _send_wife_list(bot, ev, mode=_assign_target_from_command(getattr(ev, 'command', ''), 'husband'))
+    await _send_wife_list(bot, ev, mode=husband_target_for_event(ev, getattr(ev, 'command', '')))
 
 
 @marry_member_sv.on_fullmatch(

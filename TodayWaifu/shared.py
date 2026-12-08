@@ -237,6 +237,7 @@ from .kind_metadata import (
     default_wife_mode,
     husband_game_label,
     default_wife_game_label,
+    husband_kind_for_wife_mode,
 )
 from .role_map_store import loads_role_map, write_role_map, migrate_legacy_text_map
 from .circuit_breaker import CircuitBreaker
@@ -312,6 +313,7 @@ __all__ = [
     'husband_game_label',
     'default_wife_mode',
     'default_wife_game_label',
+    'husband_kind_for_wife_mode',
     'DailyWifeConfig',
     'DailyContext',
     'EXCLUDED_ROLE_KEYWORDS',
@@ -523,7 +525,8 @@ __all__ = [
     'wife_list_sv',
     'logger',
     'register_help',
-    'time',]
+    'time',
+]
 
 
 _CACHE_MAINTENANCE_TASK: asyncio.Task[None] | None = None

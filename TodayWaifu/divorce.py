@@ -200,15 +200,21 @@ async def divorce_wife(bot: Bot, ev: Event) -> None:
     block=True,
     to_ai="""结束当前用户今天的老公婚姻关系。
     当用户说“跟老公离婚”“老公离婚”“离婚老公”时调用。
+    不带游戏名的写法跟随本群默认游戏；离掉别家老公要用“鸣潮老公离婚”这类带游戏名的写法。
 
     Args:
         text: 无需参数，留空即可
     """,
-    covers=['结束今日老公婚姻关系'],
+    covers=['结束今日老公婚姻关系（裸词跟随本群默认游戏）'],
     aliases=['今日老婆·和老公离婚', '今日老婆·老公离婚'],
 )
 async def divorce_husband(bot: Bot, ev: Event) -> None:
-    await _send_divorce(bot, ev, 'husband')
+    # 裸词「老公离婚」与「今日老公」共用同一份默认游戏设置：群里抽到的是终末地老公，
+    # 就该能用同一句「老公离婚」离掉，否则用户得先猜该敲哪个游戏名的写法。
+    # 函数内导入：daily 也在函数内反向引用本模块，模块级互相导入会成环。
+    from .daily import husband_target_for_event
+
+    await _send_divorce(bot, ev, husband_target_for_event(ev, str(getattr(ev, 'command', '') or '')))
 
 
 @divorce_sv.on_fullmatch(

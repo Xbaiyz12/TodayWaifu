@@ -494,22 +494,22 @@
     {
       "file": "TodayWaifu/daily.py",
       "function": "default_wife_game_view",
-      "decorator": "default_game_view_sv.on_fullmatch(('默认老婆', '查看默认老婆', '默认老婆游戏'), block=True, to_ai='查看「今日老婆」当前默认抽取哪个游戏，以及可切换的作品列表。\\n    当用户询问“默认老婆是哪个游戏”“怎么改默认老婆”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询默认老婆对应的游戏（配置项 DailyWifeDefaultGame）'], aliases=['今日老婆·默认老婆'])"
+      "decorator": "default_game_view_sv.on_fullmatch(('默认老婆', '查看默认老婆', '默认老婆游戏', '默认游戏', '查看默认游戏'), block=True, to_ai='查看默认抽取哪个游戏，以及可切换的作品列表（老婆与老公共用这一份设置）。\\n    当用户询问“默认老婆是哪个游戏”“默认抽哪个游戏”“怎么改默认”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询默认老婆/老公对应的游戏（配置项 DailyWifeDefaultGame）'], aliases=['今日老婆·默认老婆'])"
     },
     {
       "file": "TodayWaifu/daily.py",
       "function": "default_wife_game_set",
-      "decorator": "default_game_sv.on_prefix(('设置默认老婆', '默认老婆设置', '切换默认老婆'), block=True, to_ai='把「今日老婆」默认抽取的游戏改成指定作品，立即生效。\\n    仅当用户明确要切换默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城。\\n    ', covers=['修改默认老婆对应的游戏（写入 DailyWifeDefaultGame，立即生效）'], aliases=['今日老婆·设置默认老婆'])"
+      "decorator": "default_game_sv.on_prefix(('设置默认老婆', '默认老婆设置', '切换默认老婆', '设置默认老公', '设置默认游戏', '切换默认游戏'), block=True, to_ai='把默认抽取的游戏改成指定作品，立即生效。这是全服设置，老婆与老公共用。\\n    仅当用户明确要切换默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城。\\n    ', covers=['修改默认老婆/老公对应的游戏（写入 DailyWifeDefaultGame，立即生效）'], aliases=['今日老婆·设置默认老婆', '今日老婆·设置默认老公'])"
     },
     {
       "file": "TodayWaifu/daily.py",
       "function": "group_wife_game_view",
-      "decorator": "group_game_view_sv.on_fullmatch(('本群默认老婆', '本群老婆游戏', '查看本群默认老婆'), block=True, to_ai='查看本群「今日老婆」默认抽取哪个游戏（不传参数）。\\n    当用户问“本群默认老婆是什么”“这个群抽哪个游戏”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询本群「今日老婆」对应的游戏（群级覆盖，未设置时跟随全服）'], aliases=['今日老婆·本群默认老婆'])"
+      "decorator": "group_game_view_sv.on_fullmatch(('本群默认老婆', '本群老婆游戏', '查看本群默认老婆', '本群默认游戏', '查看本群默认游戏'), block=True, to_ai='查看本群默认抽取哪个游戏（老婆与老公共用这一份设置，不传参数）。\\n    当用户问“本群默认老婆是什么”“这个群抽哪个游戏”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询本群默认游戏（群级覆盖，未设置时跟随全服）'], aliases=['今日老婆·本群默认老婆'])"
     },
     {
       "file": "TodayWaifu/daily.py",
       "function": "group_wife_game_set",
-      "decorator": "group_game_sv.on_prefix(('设置本群老婆', '设置本群默认老婆', '本群老婆设置'), block=True, to_ai='把本群「今日老婆」默认抽取的游戏改成指定作品，只影响当前群。\\n    仅当用户明确要切换本群的默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城；填「默认」则恢复跟随全服。\\n    ', covers=['修改本群「今日老婆」默认游戏（群主/群管理员，只影响当前群）'], aliases=['今日老婆·设置本群老婆'])"
+      "decorator": "group_game_sv.on_prefix(('设置本群老婆', '设置本群默认老婆', '本群老婆设置', '设置本群老公', '设置本群游戏', '设置本群默认游戏'), block=True, to_ai='把本群默认抽取的游戏改成指定作品，只影响当前群。老婆与老公共用这份设置。\\n    仅当用户明确要切换本群的默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城；填「默认」则恢复跟随全服。\\n    ', covers=['修改本群默认游戏（群主/群管理员，只影响当前群；老婆与老公都按它抽）'], aliases=['今日老婆·设置本群老婆', '今日老婆·设置本群老公'])"
     },
     {
       "file": "TodayWaifu/daily.py",
@@ -524,12 +524,12 @@
     {
       "file": "TodayWaifu/daily.py",
       "function": "assign_husband",
-      "decorator": "assign_husband_sv.on_prefix(_HUSBAND_ASSIGN_WORDS, block=True, to_ai='为指定用户分配今日老公。\\n    当管理员或用户说“给某人分配老公”“分配今日老公 @某人 角色名”“分配异环老公 @某人 角色名”时调用。\\n    带游戏名的写法只从该游戏的老公池里取角色；不带时按鸣潮。\\n    Args:\\n        text: 分配参数，通常包含目标用户和老公名，例如“@用户 忌炎”。\\n    ', covers=['机器人主人为指定用户分配今日老公（含角色名，支持按游戏分配）'], aliases=['今日老婆·分配老公'])"
+      "decorator": "assign_husband_sv.on_prefix(_HUSBAND_ASSIGN_WORDS, block=True, to_ai='为指定用户分配今日老公。\\n    当管理员或用户说“给某人分配老公”“分配今日老公 @某人 角色名”“分配异环老公 @某人 角色名”时调用。\\n    带游戏名的写法只从该游戏的老公池里取角色；不带时跟随本群默认游戏。\\n    Args:\\n        text: 分配参数，通常包含目标用户和老公名，例如“@用户 忌炎”。\\n    ', covers=['机器人主人为指定用户分配今日老公（含角色名，支持按游戏分配，裸词跟随本群默认游戏）'], aliases=['今日老婆·分配老公'])"
     },
     {
       "file": "TodayWaifu/daily.py",
       "function": "assign_husband_usage",
-      "decorator": "assign_husband_sv.on_fullmatch(_HUSBAND_ASSIGN_WORDS, block=True, to_ai='显示分配今日老公的用法。\\n    当用户只说“分配老公”但没有提供目标或角色名时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['「分配老公」的用法说明（含按游戏分配）'], aliases=['今日老婆·分配老公用法'])"
+      "decorator": "assign_husband_sv.on_fullmatch(_HUSBAND_ASSIGN_WORDS, block=True, to_ai='显示分配今日老公的用法。\\n    当用户只说“分配老公”但没有提供目标或角色名时调用。\\n    不带游戏名的“分配老公”跟随本群默认游戏。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['「分配老公」的用法说明（含按游戏分配，裸词跟随本群默认游戏）'], aliases=['今日老婆·分配老公用法'])"
     },
     {
       "file": "TodayWaifu/daily.py",
@@ -539,12 +539,12 @@
     {
       "file": "TodayWaifu/daily.py",
       "function": "daily_husband_full",
-      "decorator": "daily_husband_sv.on_fullmatch(_HUSBAND_DAILY_WORDS, block=True, to_ai='随机抽取当前用户今天的老公。\\n    当用户说“今日老公”“今日异环老公”“我今天老公是谁”且没有指定角色名时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['按游戏抽取男角色（鸣潮/异环/战双/终末地/白银之城各自一个池）'], aliases=['今日老婆·抽老公', '今日老婆·今日老公'])"
+      "decorator": "daily_husband_sv.on_fullmatch(_HUSBAND_DAILY_WORDS, block=True, to_ai='随机抽取当前用户今天的老公。\\n    当用户说“今日老公”“今日异环老公”“我今天老公是谁”且没有指定角色名时调用。\\n    不带游戏名的“今日老公”跟随本群默认游戏（与“今日老婆”同一份设置）。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['按游戏抽取男角色（鸣潮/异环/战双/终末地/白银之城各自一个池，裸词跟随本群默认游戏）'], aliases=['今日老婆·抽老公', '今日老婆·今日老公'])"
     },
     {
       "file": "TodayWaifu/daily.py",
       "function": "daily_husband_list",
-      "decorator": "husband_list_sv.on_fullmatch(_HUSBAND_LIST_WORDS, block=True, to_ai='查看可抽取的老公角色列表。\\n    当用户询问“老公列表”“异环老公列表”“有哪些老公可以抽”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['按游戏查看可抽取的男角色名单与今日已抽取记录'], aliases=['今日老婆·老公列表', '今日老婆·可抽老公'])"
+      "decorator": "husband_list_sv.on_fullmatch(_HUSBAND_LIST_WORDS, block=True, to_ai='查看可抽取的老公角色列表。\\n    当用户询问“老公列表”“异环老公列表”“有哪些老公可以抽”时调用。\\n    不带游戏名的“老公列表”跟随本群默认游戏。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['按游戏查看可抽取的男角色名单与今日已抽取记录（裸词跟随本群默认游戏）'], aliases=['今日老婆·老公列表', '今日老婆·可抽老公'])"
     },
     {
       "file": "TodayWaifu/daily.py",
@@ -564,7 +564,7 @@
     {
       "file": "TodayWaifu/divorce.py",
       "function": "divorce_husband",
-      "decorator": "divorce_sv.on_fullmatch(HUSBAND_DIVORCE_COMMANDS, block=True, to_ai='结束当前用户今天的老公婚姻关系。\\n    当用户说“跟老公离婚”“老公离婚”“离婚老公”时调用。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['结束今日老公婚姻关系'], aliases=['今日老婆·和老公离婚', '今日老婆·老公离婚'])"
+      "decorator": "divorce_sv.on_fullmatch(HUSBAND_DIVORCE_COMMANDS, block=True, to_ai='结束当前用户今天的老公婚姻关系。\\n    当用户说“跟老公离婚”“老公离婚”“离婚老公”时调用。\\n    不带游戏名的写法跟随本群默认游戏；离掉别家老公要用“鸣潮老公离婚”这类带游戏名的写法。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['结束今日老公婚姻关系（裸词跟随本群默认游戏）'], aliases=['今日老婆·和老公离婚', '今日老婆·老公离婚'])"
     },
     {
       "file": "TodayWaifu/divorce.py",

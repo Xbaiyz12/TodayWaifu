@@ -55,9 +55,7 @@ def _literal(path: Path, name: str) -> object:
 def _function(path: Path, name: str, namespace: dict) -> object:
     tree = ast.parse(_source(path))
     node = next(
-        item
-        for item in tree.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name
+        item for item in tree.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name
     )
     module = ast.Module(body=[node], type_ignores=[])
     ast.fix_missing_locations(module)
@@ -89,9 +87,7 @@ class HusbandTargetIsolationTests(unittest.TestCase):
 
     def test_each_kind_owns_a_bucket_template_and_store(self) -> None:
         buckets = {self.kinds.daily_kind_metadata(kind).bucket for kind in self.kinds.DAILY_HUSBAND_KINDS}
-        templates = {
-            self.kinds.daily_kind_metadata(kind).text_template_key for kind in self.kinds.DAILY_HUSBAND_KINDS
-        }
+        templates = {self.kinds.daily_kind_metadata(kind).text_template_key for kind in self.kinds.DAILY_HUSBAND_KINDS}
         self.assertEqual(len(buckets), len(self.kinds.DAILY_HUSBAND_KINDS))
         self.assertEqual(len(templates), len(self.kinds.DAILY_HUSBAND_KINDS))
 
@@ -152,15 +148,21 @@ class HusbandCommandWiringTests(unittest.TestCase):
         self.assertIn('@daily_husband_sv.on_fullmatch(\n    _HUSBAND_DAILY_WORDS,', self.source)
         self.assertIn('@specify_wife_sv.on_prefix(\n    _HUSBAND_DAILY_WORDS,', self.source)
         self.assertIn('@husband_list_sv.on_fullmatch(\n    _HUSBAND_LIST_WORDS,', self.source)
-        # 每个入口都要按命中词反查具体游戏，否则「今日异环老公」会去抽鸣潮池
-        self.assertIn("_assign_target_from_command(getattr(ev, 'command', ''), 'husband')", self.source)
+        # 每个入口都要按命中词反查具体游戏，否则「今日异环老公」会去抽鸣潮池；
+        # 裸词的「今日老公」再由 husband_target_for_event 跟随本群默认游戏（见
+        # test_husband_follows_group_game），因此这里只查入口都接上了该解析函数
+        self.assertGreaterEqual(self.source.count('husband_target_for_event('), 5)
+        self.assertNotIn("_assign_target_from_command(getattr(ev, 'command', ''), 'husband')", self.source)
 
     def test_divorce_has_one_entry_per_game(self) -> None:
         source = _source(DIVORCE)
         self.assertIn('def _husband_divorce_words(kind: str) -> tuple[str, ...]:', source)
         for kind in ('husband', 'nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband'):
             self.assertIn(f"_husband_divorce_words('{kind}')", source)
+        # 四家非鸣潮池各有硬编码入口；鸣潮那条是裸词「老公离婚」，跟随本群默认游戏
+        for kind in ('nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband'):
             self.assertIn(f"await _send_divorce(bot, ev, '{kind}')", source)
+        self.assertIn('husband_target_for_event(', source)
 
     def test_assign_words_are_split_by_wording(self) -> None:
         text = self.source
