@@ -28,7 +28,7 @@ from .shared import (
     _load_daily_context,
     _save_daily_records,
 )
-from .constants import _cfg_int
+from .constants import DAILY_WIFE_KINDS, _cfg_int
 
 # 同一语义提供多组命令写法：各平台用户习惯不同（「离婚」「和老婆离婚」「今日老婆离婚」
 # 都在实际使用中出现），全部列入匹配集合，避免用户因措辞差异而收不到响应。
@@ -87,6 +87,45 @@ def _divorce_result_name(kind: str, name: str) -> str:
     if kind == 'shota':
         return '今日正太'
     return name
+
+
+def _sibling_divorce_kinds(kind: str) -> tuple[str, ...]:
+    """返回同一性别组内的其它池。
+
+    老婆组与老公组刻意互不影响（可以同时各持一个），因此跨组提示只会让人困惑：
+    敲「老公离婚」却被告知「你今天抽的是老婆」，与用户当下的意图无关。
+    萝莉/正太不参与分组，返回空交由调用方省略提示。
+    """
+    if kind in DAILY_HUSBAND_KINDS:
+        return DAILY_HUSBAND_KINDS
+    if kind in DAILY_WIFE_KINDS:
+        return DAILY_WIFE_KINDS
+    return ()
+
+
+def _divorce_hint(context: dict, user_key: str, kind: str) -> str:
+    """本池没有记录时，若同组别的池还持有记录，给出可直接照抄的命令。
+
+    记录本身每日本地零点随分片翻页清空，所以这个提示只在「同一天内管理员改了本群
+    默认游戏」的窗口里有意义：早上抽的是原池，下午按新池查自然查不到。这里只做提示，
+    不跨池自动离婚——未经用户确认就离掉另一个池里的角色，代价比多敲一句大得多。
+    """
+    titles: list[str] = []
+    for other in _sibling_divorce_kinds(kind):
+        if other == kind:
+            continue
+        record = context.get(_daily_bucket_name(other), {}).get(user_key)
+        if not isinstance(record, dict) or not str(record.get('name') or '').strip():
+            continue
+        # 被抢走/已送出的记录不能再作为离婚对象，与主流程的校验口径保持一致。
+        if _wife_state(record) != 'owned':
+            continue
+        titles.append(_daily_item_title(other))
+    if not titles:
+        return ''
+    # 组内互斥保证正常只有一个，但历史数据或并发写入可能留下多个，全部列出避免误导。
+    commands = '、'.join(f'「{title}离婚」' for title in titles)
+    return f'\n你今天抽的是{"、".join(titles)}，要离它请发{commands}。'
 
 
 async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
@@ -149,7 +188,7 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
             )
         # 状态校验与写入同处锁内，因此这里读到的 record 就是写回时依据的最新状态。
         if not isinstance(record, dict) or not str(record.get('name') or '').strip():
-            response = f'你今天没有可以离婚的{item_title}。'
+            response = f'你今天没有可以离婚的{item_title}。' + _divorce_hint(context, user_key, kind)
         elif record.get('divorced'):
             # 已离婚时不再写盘：避免无意义的磁盘写入与 mtime 抖动。
             response = f'你今天已经和{item_title}离婚了。'

@@ -57,6 +57,9 @@ class SafeWifeDivorceTests(unittest.IsolatedAsyncioTestCase):
             '_load_daily_context': AsyncMock(return_value=self.context),
             '_save_daily_records': self.saved,
             '_divorce_result_name': lambda kind, name: name,
+            # 跨池提示由 tests/test_divorce_cross_pool_hint.py 单独覆盖；这里只需要
+            # 「本池没有记录时回一句」的既有断言成立，故置空。
+            '_divorce_hint': lambda context, user_key, kind: '',
             'penalize_divorce': AsyncMock(),
         }
         self.lock = asyncio.Lock()
