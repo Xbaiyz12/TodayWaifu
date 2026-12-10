@@ -21,7 +21,7 @@ from .state import _CONTEXT_REGISTRY, _DAILY_CONTEXT_CACHE
 from .domain import WifeRecord
 from .models import DailyWifeRecord
 from .senders import _is_valid_image_ref
-from .payloads import WifeData, CardState, ContextKey, DailyContext, RoleRecordValue
+from .payloads import WifeData, CardState, DailyContext, RoleRecordValue
 from .constants import (
     LOG_PREFIX,
     DAILY_HUSBAND_KINDS,
@@ -31,6 +31,7 @@ from .constants import (
 )
 from .display_name import name_from_event
 from .invalidation import _invalidate_status_cache
+from .daily_repository import ContextKey
 
 # 跨池互斥只在同性别分组内生效：一个人一天只能有一个老婆、一个老公，
 # 但老婆与老公分属两组，可以同时各持有一个。老婆组用「互斥集」而非 DAILY_WIFE_KINDS：

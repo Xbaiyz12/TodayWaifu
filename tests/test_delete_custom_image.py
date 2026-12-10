@@ -4,8 +4,8 @@
 # 一次贴了三个 ID、ID 与角色名直接粘连、且角色名写成「菜万汀」。旧实现只吃「末尾一个 ID +
 # 前面整段当角色名」，于是角色名变成「菜万汀b7b5dc3f, 8ad82148,」，直接回「未找到」。
 # 这里锁定两条契约：粘连/多 ID 能拆开；角色名写错时按 ID 反查而不是判死。
-import ast
 import re
+import ast
 import unittest
 from pathlib import Path
 

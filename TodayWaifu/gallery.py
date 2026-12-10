@@ -58,6 +58,7 @@ from .constants import (
     _image_source,
 )
 from .file_cache import read_url_cache, write_url_cache
+from .image_input import detect_image_suffix
 from .circuit_breaker import CircuitBreaker
 
 
@@ -404,7 +405,7 @@ def _auth_error_reason(exc: HTTPError, *, what: str) -> str:
 
 def _download_image_sync(url: str) -> bytes:
     try:
-        return _http_get_with_retry(url, timeout=IMAGE_HTTP_TIMEOUT_SECONDS, max_bytes=MAX_IMAGE_RESPONSE_BYTES)
+        data = _http_get_with_retry(url, timeout=IMAGE_HTTP_TIMEOUT_SECONDS, max_bytes=MAX_IMAGE_RESPONSE_BYTES)
     except HTTPError as exc:
         if exc.code in {401, 403, 429}:
             raise GalleryReason(_auth_error_reason(exc, what='下载图片')) from exc
@@ -413,6 +414,11 @@ def _download_image_sync(url: str) -> bytes:
         raise RuntimeError(f'下载图片失败：{exc.reason}') from exc
     except TimeoutError as exc:
         raise RuntimeError('下载图片超时。') from exc
+    # 图库字节不能直接当图片：格式/结构/像素不达标即抛错，由调用方回退本地图。
+    # 上限取 40MP 对齐 image_shrink.MAX_DECODE_PIXELS——默认 16MP 会误杀 20MP+ 的原图。
+    if not detect_image_suffix(data, url, 40_000_000):
+        raise RuntimeError('图库返回的内容不是可用图片（可能已损坏、格式不支持或像素超限）。')
+    return data
 
 
 async def _download_image(url: str) -> bytes:

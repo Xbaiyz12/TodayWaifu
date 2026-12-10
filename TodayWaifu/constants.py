@@ -241,7 +241,7 @@ ROLE_MAP_RE = re.compile(r'^\s*(\d+)\s*[:：]\s*(.+?)\s*$')
 
 
 # 仅按扩展名白名单识别图片，避免把同目录下的非图片文件误当资源加载。
-IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'}
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif'}
 
 
 # 以下排除名单用于过滤不符合"老婆/老公"语义的角色（同性别、剧情角色等）。

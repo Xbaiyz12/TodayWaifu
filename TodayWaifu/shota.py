@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 
-from .daily_reward import _daily_reward_text
 from .shared import (
     LOG_PREFIX,
     CACHE_TTL_SECONDS,
@@ -41,6 +40,7 @@ from .shared import (
 )
 from .executor import run_blocking
 from .image_input import image_hash_id
+from .daily_reward import _daily_reward_text
 from .source_cache import AsyncSourceCache
 
 _SHOTA_SOURCE_CACHE = AsyncSourceCache[tuple[str, ...]](CACHE_TTL_SECONDS, max_entries=4)

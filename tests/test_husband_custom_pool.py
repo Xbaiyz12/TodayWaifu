@@ -34,8 +34,8 @@ def _extract_function(path: Path, name: str, namespace: dict) -> object:
 
 
 def _targets():
-    import importlib.util
     import sys
+    import importlib.util
 
     spec = importlib.util.spec_from_file_location('todaywaifu_targets_husband_pool', TARGETS_PATH)
     module = importlib.util.module_from_spec(spec)

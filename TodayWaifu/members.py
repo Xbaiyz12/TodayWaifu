@@ -29,6 +29,7 @@ from .paths import _user_key, _daily_rng
 from .state import _MEMBER_CACHE
 from .domain import WifeRecord, MemberCandidate
 from .constants import LOG_PREFIX, _cfg_bool, _cfg_probability
+from .image_input import detect_image_suffix
 from .display_name import usable_name, placeholder_name
 
 # qlogo 边缘节点偶发 502，重试一次即可覆盖绝大多数瞬时失败。
@@ -138,6 +139,11 @@ def _download_member_avatar(url: str) -> bytes | None:
 
     if not data or len(data) > 2 * 1024 * 1024:
         logger.warning(f'{LOG_PREFIX} 头像数据无效或体积过大: {url}')
+        return None
+    # 头像最终会被 PIL 解码（如 petpet 合成），不能只按传输体积判断：格式不在白名单、
+    # 结构损坏或像素数超限时直接放弃这张头像，由上层走无头像分支。
+    if not detect_image_suffix(data, url):
+        logger.warning(f'{LOG_PREFIX} 头像内容不是可用图片或像素超限: {url}')
         return None
     return data
 

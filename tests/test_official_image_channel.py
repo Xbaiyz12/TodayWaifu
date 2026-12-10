@@ -39,13 +39,21 @@ def _extract(path: Path, name: str, namespace: dict[str, object]) -> object:
     return namespace[name]
 
 
+_TEMP_ROOT = tempfile.TemporaryDirectory(prefix='tw_official_channel_')
+
+
 def _temp_files(count: int) -> list[Path]:
+    """建临时 PNG；统一放在模块级临时目录里，进程退出即整目录删除。
+
+    早先用 `NamedTemporaryFile(delete=False)` 且从不清理，在 `gettempdir()` 指向
+    当前目录的环境里会往仓库根堆 `tmp*.png`，跑一次测试留一堆垃圾。
+    """
+    root = Path(_TEMP_ROOT.name)
     paths: list[Path] = []
     for index in range(count):
-        handle = tempfile.NamedTemporaryFile(suffix='.png', delete=False)
-        handle.write(b'\x89PNG\r\n\x1a\n')
-        handle.close()
-        paths.append(Path(handle.name))
+        path = root / f'probe_{index}.png'
+        path.write_bytes(b'\x89PNG\r\n\x1a\n')
+        paths.append(path)
     return paths
 
 

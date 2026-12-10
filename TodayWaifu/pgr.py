@@ -429,9 +429,10 @@ async def _send_daily_pgr_wife(
     if specify_charged and not created:
         # 锁内命中了已有记录（并发连点或另一次抽取抢先落库）：指定这次并没有产生新结果，
         # 费用必须退回，否则连点两次就白扣两份指定积分。
+        # 必须就此返回：继续往下会再发一次图，用户看到「已经抽过了」紧跟一张老婆图。
         await _add_points(ev.user_id, ev.bot_id, specify_cost)
         specify_charged = False
-        await _safe_send(
+        return await _safe_send(
             bot,
             f'你今天已经抽过战双老婆了，本次指定的 {specify_cost} 积分已退回。',
         )

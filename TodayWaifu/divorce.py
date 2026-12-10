@@ -29,7 +29,7 @@ from .shared import (
     _save_daily_records,
     _find_held_daily_kind,
 )
-from .constants import DAILY_WIFE_KINDS, DAILY_FAVOR_KINDS, _cfg_int
+from .constants import DAILY_FAVOR_KINDS, DAILY_MUTEX_WIFE_KINDS, _cfg_int
 
 # 同一语义提供多组命令写法：各平台用户习惯不同（「离婚」「和老婆离婚」「今日老婆离婚」
 # 都在实际使用中出现），全部列入匹配集合，避免用户因措辞差异而收不到响应。
@@ -99,8 +99,10 @@ def _sibling_divorce_kinds(kind: str) -> tuple[str, ...]:
     """
     if kind in DAILY_HUSBAND_KINDS:
         return DAILY_HUSBAND_KINDS
-    if kind in DAILY_WIFE_KINDS:
-        return DAILY_WIFE_KINDS
+    # 用互斥集而非 DAILY_WIFE_KINDS：普通老婆也参与「一天只能有一个老婆」的互斥，
+    # 若这里漏了它，持有 normal 时敲显式池离婚会被告知「没有可以离婚的老婆」。
+    if kind in DAILY_MUTEX_WIFE_KINDS:
+        return DAILY_MUTEX_WIFE_KINDS
     return ()
 
 

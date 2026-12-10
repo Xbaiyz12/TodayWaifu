@@ -94,6 +94,7 @@ def _namespace() -> dict:
         '_wife_state': _wife_state,
     }
     _extract_assignment(CONSTANTS_PATH, 'DAILY_WIFE_KINDS', namespace)
+    _extract_assignment(CONSTANTS_PATH, 'DAILY_MUTEX_WIFE_KINDS', namespace)
     _extract_assignment(KIND_PATH, 'HUSBAND_GAME_MODES', namespace)
     namespace['DAILY_HUSBAND_KINDS'] = tuple(namespace['HUSBAND_GAME_MODES'].values())
     _extract_function(DIVORCE_PATH, '_sibling_divorce_kinds', namespace)
@@ -118,7 +119,9 @@ class SiblingGroupTests(unittest.TestCase):
 
     def test_wife_kinds_group_with_wife_kinds(self) -> None:
         siblings = self.ns['_sibling_divorce_kinds']('endfield')
-        self.assertEqual(siblings, ('wife', 'nte', 'pgr', 'endfield', 'silver'))
+        # 用互斥集：普通老婆也占「一天一个老婆」的名额，提示必须覆盖到它
+        self.assertEqual(siblings, self.ns['DAILY_MUTEX_WIFE_KINDS'])
+        self.assertIn('normal', siblings)
         self.assertNotIn('endfield_husband', siblings)
 
     def test_types_outside_both_groups_have_no_siblings(self) -> None:

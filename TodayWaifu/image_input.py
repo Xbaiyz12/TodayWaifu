@@ -6,7 +6,7 @@ import binascii
 from io import BytesIO
 from typing import Protocol, runtime_checkable
 from pathlib import Path
-from http.client import HTTPException, HTTPResponse
+from http.client import HTTPResponse, HTTPException
 from urllib.error import URLError, HTTPError
 from urllib.request import Request, ProxyHandler, build_opener
 from urllib.response import addinfourl
@@ -67,6 +67,8 @@ _IMAGE_FORMAT_SUFFIXES = {
     'WEBP': '.webp',
     'GIF': '.gif',
     'BMP': '.bmp',
+    # 图库会下发 AVIF（Pillow 11+ 可解），此前不在白名单会被当成坏图丢弃
+    'AVIF': '.avif',
 }
 
 
