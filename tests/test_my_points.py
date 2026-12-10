@@ -55,6 +55,7 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
         lock: int = 50,
         secondhand: int = 20,
         gain: int = 20,
+        limit: int = 3,
     ):
         send = AsyncMock(return_value=[])
         get_balance = AsyncMock(side_effect=balance_error) if balance_error else AsyncMock(return_value=balance)
@@ -69,6 +70,7 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
                 'daily_points': lambda: gain,
                 '_reroll_cost': lambda: reroll,
                 '_rob_cost': lambda: rob,
+                '_rob_daily_limit': lambda: limit,
                 '_LOCK_WIFE_COST': lock,
                 'SECONDHAND_GIFT_COST': secondhand,
             },
@@ -122,9 +124,10 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
     async def test_reply_lists_every_real_spend_path(self) -> None:
         """回复里的消耗清单必须完整，且不能出现没有实现的命令。
 
-        曾经的文案写「可用于指定老婆、换老婆、抢老婆再抢」，而老婆根本没有「再抢」词表
-        （只有老公/萝莉/正太有），用户照着发出去只会没有任何响应。这里把五条真实入口
-        钉死，防止再漏掉任何一条扣费点。
+        文案一度写「可用于指定老婆、换老婆、抢老婆再抢」，后来又改成把「再抢老公/萝莉/
+        正太」单列一行——两步都是错的：所有条目共用同一句「抢 X」，第 2 次起自动扣费，
+        另立词表只是同一入口的第二写法，现已整体删除。这里锁住「不出现再抢」与四条
+        真实扣费点，防止有人再把重复入口加回来并写进文案。
         """
         handler, send, _ = self._build()
         await handler(object(), self._event())
@@ -132,13 +135,14 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
 
         for entry in ('指定老婆', '换老婆', '抢', '锁定老婆', '转送'):
             self.assertIn(entry, text, f'消耗清单漏了「{entry}」')
-        self.assertNotIn('再抢老婆', text, '老婆没有「再抢」命令，不能写进消耗清单')
-        # 再抢这一行必须点明只对老公/萝莉/正太有效，否则又是在教用户发无效命令
-        self.assertIn('再抢老公/萝莉/正太', text)
+        self.assertNotIn('再抢', text, '已删除「再抢」命令，文案不能再宣传它')
+        # 抢夺规则要写全：用户最常问的就是「第几次开始扣钱」「一天能抢几次」
+        self.assertIn('第 1 次免费', text)
+        self.assertIn('每天最多 3 次', text)
 
     async def test_amounts_follow_config(self) -> None:
         """金额必须现读配置：写死会在管理员改价后变成错误信息。"""
-        handler, send, _ = self._build(specify=55, reroll=33, rob=7, lock=77, secondhand=9, gain=44)
+        handler, send, _ = self._build(specify=55, reroll=33, rob=7, lock=77, secondhand=9, gain=44, limit=5)
         await handler(object(), self._event())
         text = send.await_args.args[1]
 
@@ -146,6 +150,7 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('指定老婆 100', text)
         self.assertIn('换老婆 33 分', text)
         self.assertIn('抢 7 分/次', text)
+        self.assertIn('每天最多 5 次', text)
         self.assertIn('锁定老婆 77 分', text)
         self.assertIn('别人送的老婆 9 分', text)
         # 每日产出也走配置，别写死 20

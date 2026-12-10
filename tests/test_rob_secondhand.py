@@ -24,11 +24,7 @@ _PREDICATES = ('_wife_origin', '_is_secondhand_wife', '_is_untouchable_wife')
 def _predicate_namespace() -> dict[str, object]:
     """执行 daily_store.py 里三个纯判定函数（不触发 gsuid_core 导入）。"""
     tree = ast.parse(STORE_PATH.read_text(encoding='utf-8-sig'))
-    body = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name in _PREDICATES
-    ]
+    body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in _PREDICATES]
     module = ast.Module(body=body, type_ignores=[])
     ast.fix_missing_locations(module)
     namespace: dict[str, object] = {}
@@ -72,8 +68,9 @@ class RobUsesUntouchablePredicateTests(unittest.TestCase):
             for node in ast.walk(tree)
             if isinstance(node, ast.Call) and getattr(node.func, 'id', '') == '_is_untouchable_wife'
         ]
-        # 免费路径与「再抢」付费路径各一处：漏掉任一处，二手拦截就会在另一条路上复活
-        self.assertEqual(len(calls), 2)
+        # 抢夺只剩一个入口：「再抢」已删除，所以拦截点只有一处；数量写死是为了防止
+        # 有人加回第二条入口时忘了同步这条校验
+        self.assertEqual(len(calls), 1)
 
     def test_rob_no_longer_imports_secondhand_predicate(self) -> None:
         tree = ast.parse(ROB_PATH.read_text(encoding='utf-8-sig'))

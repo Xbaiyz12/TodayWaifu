@@ -863,36 +863,6 @@
     },
     {
       "file": "TodayWaifu/rob.py",
-      "function": "rob_retry_husband_prefix",
-      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['husband'], block=True, to_ai='消耗积分再抢一次老公（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢老公”“重新抢老公”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老公'], aliases=['今日老婆·再抢老公'])"
-    },
-    {
-      "file": "TodayWaifu/rob.py",
-      "function": "rob_retry_loli_prefix",
-      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['loli'], block=True, to_ai='消耗积分再抢一次萝莉（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢萝莉”“重新抢萝莉”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日萝莉'], aliases=['今日老婆·再抢萝莉'])"
-    },
-    {
-      "file": "TodayWaifu/rob.py",
-      "function": "rob_retry_shota_prefix",
-      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['shota'], block=True, to_ai='消耗积分再抢一次正太（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢正太”“重新抢正太”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日正太'], aliases=['今日老婆·再抢正太'])"
-    },
-    {
-      "file": "TodayWaifu/rob.py",
-      "function": "rob_retry_husband_bare",
-      "decorator": "rob_sv.on_fullmatch(ROB_RETRY_COMMANDS['husband'], block=True, to_ai='消耗积分再抢一次老公，需在命令后 @ 目标。\\n    当用户只发“再抢老公”但没说目标时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['消耗积分重试抢夺今日老公'], aliases=['今日老婆·再抢老公'])"
-    },
-    {
-      "file": "TodayWaifu/rob.py",
-      "function": "rob_retry_loli_bare",
-      "decorator": "rob_sv.on_fullmatch(ROB_RETRY_COMMANDS['loli'], block=True, to_ai='消耗积分再抢一次萝莉，需在命令后 @ 目标。\\n    当用户只发“再抢萝莉”但没说目标时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['消耗积分重试抢夺今日萝莉'], aliases=['今日老婆·再抢萝莉'])"
-    },
-    {
-      "file": "TodayWaifu/rob.py",
-      "function": "rob_retry_shota_bare",
-      "decorator": "rob_sv.on_fullmatch(ROB_RETRY_COMMANDS['shota'], block=True, to_ai='消耗积分再抢一次正太，需在命令后 @ 目标。\\n    当用户只发“再抢正太”但没说目标时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['消耗积分重试抢夺今日正太'], aliases=['今日老婆·再抢正太'])"
-    },
-    {
-      "file": "TodayWaifu/rob.py",
       "function": "lock_wife",
       "decorator": "rob_sv.on_fullmatch(LOCK_WIFE_COMMANDS, block=True, to_ai='消耗积分锁定今日老婆，使其无法被他人抢夺。\\n    当用户说“锁定老婆”“保护老婆”时调用。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['消耗积分锁定今日老婆防止被抢'], aliases=['今日老婆·锁定老婆', '今日老婆·保护老婆'])"
     },

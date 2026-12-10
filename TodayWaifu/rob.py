@@ -183,31 +183,19 @@ def _build_rob_failed_text(
     return '\n'.join(lines)
 
 
-async def _send_rob_daily(
-    bot: Bot,
-    ev: Event,
-    kind: str = 'wife',
-    force: bool = False,
-    prepaid: int = 0,
-) -> None:
-    """抢夺入口；`prepaid` 是「再抢」在调用前已经扣掉的积分。
+async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife') -> None:
+    """抢夺的唯一入口：判定、记次、归属转移在同一临界区内完成。
 
-    真正的流程在 `_rob_daily_attempt`，它返回「是否真的发起了一次抢夺」。之所以拆开：
-    「再抢」是先扣费再进来，若中途在任一前置校验上被拦下（目标已离婚、自己被保护、
-    丈夫功能关闭……）就必须把这笔分退回去，否则用户每次点「再抢」都可能白掉 100 分。
+    第 1 次免费，第 2 次起先扣积分再进来（仍受每日次数上限约束）。扣费之所以排在
+    前置校验之前，是为了让「次数已满」这类必然失败的请求不产生一次扣费—退费的往返；
+    真正的状态校验在锁内完成，失败时按 `charged` 原路退回。
     """
-    attempted = await _rob_daily_attempt(bot, ev, kind, force)
-    if not attempted and prepaid > 0:
-        await _add_points(ev.user_id, ev.bot_id, prepaid)
-
-
-async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: bool = False) -> bool:
     # 老公按游戏分池，但玩家只有「抢老公」一句命令：解析出对方实际持有的池之前，
     # 一律称「老公」，避免先报一个错误的游戏名。
     title = _daily_pool_label(kind)
     # 老公的夺取能力跟随「今日老公」功能开关：该功能未启用时不存在可抢的目标
     if not _rob_available(kind):
-        return False
+        return
     logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 在群 {ev.group_id or "direct"} 发起抢{title}')
 
     target_user_id = _get_event_target_user_id(ev)
@@ -219,17 +207,17 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
             f'要抢谁的{title}？请艾特对方，或在命令后面写对方 QQ。\n'
             'QQ 官方机器人等没有 QQ 号的平台，可直接粘贴对方的用户 ID。',
         )
-        return False
+        return
 
     # 保护名单在读取目标记录之前短路：被保护用户既不会被抢，也不暴露其当天记录
     if _is_rob_protected(target_user_id):
         await _safe_send(bot, f'该用户受到保护，不能抢夺{title}~')
-        return False
+        return
 
     robber_id = _user_key(ev)
     if target_user_id == robber_id:
         await _safe_send(bot, f'自己抢自己的{title}也太奇怪了吧！')
-        return False
+        return
 
     # 老公组：真正要抢的是「对方今天持有的那一个」池。组内互斥保证最多一个，
     # 所以扫描不会抢错；不扫描的话，固定按鸣潮池查会在对方抽到异环老公时误报「没有」。
@@ -244,7 +232,7 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
     target_record = await _get_existing_daily_record(ev, target_user_id, kind)
     if target_record is None:
         await _safe_send(bot, f'对方今天还没有{title}呢~')
-        return False
+        return
 
     # 好感度也在锁外预读：它只是概率修正因子，若为它把一次数据库往返塞进临界区，
     # 同群的抽卡/赠送/离婚都会跟着排在这一步后面。锁内若发现目标已换角色，
@@ -257,7 +245,7 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
     # 第 2、3 次抢同一类目标要扣积分；校验与扣费都在锁外，避免持锁做数据库往返。
     is_master = _is_master(ev)
     charged = 0
-    if not is_master and not force:
+    if not is_master:
         pre_context = await _load_daily_context(ev)
         pre_attempts = pre_context.get('rob_attempts') or {}
         pre_used = int(pre_attempts.get(_rob_attempt_key(kind, robber_id)) or 0)
@@ -270,21 +258,21 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
                     bot,
                     f'今天已经抢过 {pre_used} 次{title}啦，每天最多 {_rob_daily_limit()} 次，明天再来吧~',
                 )
-                return False
+                return
             try:
                 balance = await _get_balance(ev.user_id, ev.bot_id)
             except RuntimeError as exc:
                 await _safe_send(bot, str(exc))
-                return False
+                return
             if balance < _rob_cost():
                 await _safe_send(
                     bot,
                     f'今天第 {pre_used + 1} 次抢{title}需要 {_rob_cost()} 积分，你只有 {balance} 分~',
                 )
-                return False
+                return
             if not await _spend_points(ev.user_id, ev.bot_id, _rob_cost()):
                 await _safe_send(bot, '积分可能刚刚被用掉了，稍后再试试~')
-                return False
+                return
             charged = _rob_cost()
 
     # 读-改-写全程持锁：校验、记次数、转移归属、落库串行执行。若拆成多段临界区，并发的两次
@@ -303,7 +291,6 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
     # 「本次是否真的掷了骰子」：早退路径（次数用尽/余额不足/目标不合格……）都没动手，
     # 调用方据此把预扣的积分退回；一旦进锁并把次数记上，就是一次已消耗的尝试，成败都不退。
     # 必须显式返回它而不能靠 None——None 在调用方同样是假值，会把成功也判成「没发起」。
-    rolled = False
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         target_key = _user_key(ev, target_user_id)
@@ -354,12 +341,11 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
             used = int(attempts.get(attempt_key) or 0)
             if used == 0 and kind == 'wife' and attempts.get(robber_id) is True:
                 used = 1
-            if not is_master and not force and used >= _rob_daily_limit():
+            if not is_master and used >= _rob_daily_limit():
                 logger.info(f'{LOG_PREFIX} 用户 {robber_id} 今天抢{title}次数已用尽')
                 refusal = f'今天已经抢过 {used} 次{title}啦，每天最多 {_rob_daily_limit()} 次，明天再来吧~'
 
         if refusal is None:
-            rolled = True
             # 次数在判定成败之前记入：失败同样消耗当日次数，否则可以反复尝试直到成功
             if not is_master:
                 updates.append(('rob_attempts', attempt_key, used + 1))
@@ -417,18 +403,18 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
         if charged:
             await _add_points(ev.user_id, ev.bot_id, charged)
         await _safe_send(bot, refusal)
-        return rolled
+        return
     if rob_failed:
         text = _build_rob_failed_text(title, kind, failed_role_name, failed_defense, effective_rate)
         if penalty_note:
             text = f'{text}\n{penalty_note}'
         await _safe_send(bot, text)
-        return rolled
+        return
 
     # 展示被抢走的原始图片：记录已在锁内完成转移，此处只读取，不再改动状态
     if stolen_record is None:
         await _safe_send(bot, f'这次没抢到{title}，下次再试试吧~')
-        return rolled
+        return
     role = stolen_record.to_role()
     success_text = _build_rob_success_text(role, target_user_id, kind)
     if penalty_note:
@@ -442,7 +428,7 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
         ev.group_id is not None,
         kind,
     )
-    return rolled
+    return
 
 
 # ── 触发器注册 ────────────────────────────────────────────────────────────────
@@ -463,7 +449,7 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
     aliases=['今日老婆·抢老婆', '今日老婆·抢婆娘'],
 )
 async def rob_wife(bot: Bot, ev: Event) -> None:
-    await _send_rob_daily(bot, ev, 'wife')
+    await _rob_daily_attempt(bot, ev, 'wife')
 
 
 @rob_sv.on_fullmatch(
@@ -478,7 +464,7 @@ async def rob_wife(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·抢老婆', '今日老婆·抢婆娘'],
 )
 async def rob_wife_at(bot: Bot, ev: Event) -> None:
-    await _send_rob_daily(bot, ev, 'wife')
+    await _rob_daily_attempt(bot, ev, 'wife')
 
 
 @rob_sv.on_prefix(
@@ -493,7 +479,7 @@ async def rob_wife_at(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·抢老公'],
 )
 async def rob_husband(bot: Bot, ev: Event) -> None:
-    await _send_rob_daily(bot, ev, 'husband')
+    await _rob_daily_attempt(bot, ev, 'husband')
 
 
 @rob_sv.on_fullmatch(
@@ -508,7 +494,7 @@ async def rob_husband(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·抢老公'],
 )
 async def rob_husband_at(bot: Bot, ev: Event) -> None:
-    await _send_rob_daily(bot, ev, 'husband')
+    await _rob_daily_attempt(bot, ev, 'husband')
 
 
 @rob_sv.on_prefix(
@@ -523,7 +509,7 @@ async def rob_husband_at(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·抢萝莉'],
 )
 async def rob_loli(bot: Bot, ev: Event) -> None:
-    await _send_rob_daily(bot, ev, 'loli')
+    await _rob_daily_attempt(bot, ev, 'loli')
 
 
 @rob_sv.on_fullmatch(
@@ -538,7 +524,7 @@ async def rob_loli(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·抢萝莉'],
 )
 async def rob_loli_at(bot: Bot, ev: Event) -> None:
-    await _send_rob_daily(bot, ev, 'loli')
+    await _rob_daily_attempt(bot, ev, 'loli')
 
 
 @rob_sv.on_prefix(
@@ -553,7 +539,7 @@ async def rob_loli_at(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·抢正太'],
 )
 async def rob_shota(bot: Bot, ev: Event) -> None:
-    await _send_rob_daily(bot, ev, 'shota')
+    await _rob_daily_attempt(bot, ev, 'shota')
 
 
 @rob_sv.on_fullmatch(
@@ -568,13 +554,13 @@ async def rob_shota(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·抢正太'],
 )
 async def rob_shota_at(bot: Bot, ev: Event) -> None:
-    await _send_rob_daily(bot, ev, 'shota')
+    await _rob_daily_attempt(bot, ev, 'shota')
 
 
 # ── 积分抢夺（第 2 次起消耗积分，不突破每日次数上限） ────────────────────────
 
 # 缺省单次消耗；实际取值由配置 DailyWifeRobCost 决定。
-_ROB_RETRY_COST = 10
+_ROB_COST_DEFAULT = 10
 
 
 def _rob_daily_limit() -> int:
@@ -586,247 +572,11 @@ def _rob_daily_limit() -> int:
 
 
 def _rob_cost() -> int:
-    """第 2 次起的单次消耗；非法配置回落到 _ROB_RETRY_COST。"""
+    """第 2 次起的单次消耗；非法配置回落到 _ROB_COST_DEFAULT。"""
     try:
-        return _cfg_int('DailyWifeRobCost', _ROB_RETRY_COST)
+        return _cfg_int('DailyWifeRobCost', _ROB_COST_DEFAULT)
     except (TypeError, ValueError):
-        return _ROB_RETRY_COST
-
-
-# 各条目命令前缀与别名；每种条目都有独立的"再抢"词表，避免前缀冲突。
-# 老婆没有「再抢」词表：直接发「抢老婆」本身就会在第 2、3 次自动扣积分
-# （见 _send_rob_daily 的 charged 分支），另立一套词只是同一入口的重复写法。
-ROB_RETRY_COMMANDS = {
-    'husband': (
-        '再抢老公',
-        '再抢一次老公',
-        '重新抢老公',
-    ),
-    'loli': (
-        '再抢萝莉',
-        '再抢一次萝莉',
-        '重新抢萝莉',
-    ),
-    'shota': (
-        '再抢正太',
-        '再抢一次正太',
-        '重新抢正太',
-    ),
-}
-
-
-async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
-    """积分重试抢夺：先做全部前置校验再扣积分，避免目标无效时积分白扣。
-
-    _send_rob_daily 内部有 5 条 early return 路径（目标未解析 / 目标不存在 /
-    目标状态无效 / 目标是二手 / 抢方已有老婆），扣费必须排在这些校验之后。
-
-    同时强制检查「次数确实用尽」：免费次数没用完的用户直接走普通抢老婆即可。
-    """
-    # 老婆没有「再抢」词表：普通「抢老婆」在第 2、3 次自带扣费。这里兜一层，
-    # 避免将来误把这个 kind 传进来时在下面的词表下标上抛 KeyError。
-    retry_words = ROB_RETRY_COMMANDS.get(kind)
-    if not retry_words:
-        return
-    title = _daily_pool_label(kind)
-
-    # 老公的抢夺能力跟随「今日老公」功能开关
-    if not _rob_available(kind):
-        return
-
-    target_user_id = _get_event_target_user_id(ev)
-    if not target_user_id:
-        return await _safe_send(
-            bot,
-            f'要抢谁的{title}？请艾特对方，或在命令后面写对方 QQ。\n'
-            'QQ 官方机器人等没有 QQ 号的平台，可直接粘贴对方的用户 ID。',
-        )
-
-    robber_id = _user_key(ev)
-    if target_user_id == robber_id:
-        return await _safe_send(bot, f'自己抢自己的{title}也太奇怪了吧！')
-
-    # 与普通抢夺同源：老公组先按对方实际持有的池解析，池名确定后提示才说得准。
-    if kind in DAILY_HUSBAND_KINDS:
-        held_kind = _group_held_kind(await _load_daily_context(ev), _user_key(ev, target_user_id), kind)
-        if held_kind:
-            kind = held_kind
-            title = _daily_item_title(kind)
-
-    # 目标记录预存在性校验，避免目标不存在时白扣积分。
-    target_record = await _get_existing_daily_record(ev, target_user_id, kind)
-    if target_record is None:
-        return await _safe_send(bot, f'对方今天还没有{title}呢~')
-
-    # 锁内二次确认状态：owned + 未被赠送锁死 + 抢方无老婆 + 次数确实用尽。
-    # 只把结论写成 `refusal`，发送留给锁外：_safe_send 要经过适配器与平台 SDK，耗时
-    # 不可控，持锁发送会把这几个网络往返摊到同群所有命令的等待时间上。
-    refusal: str | None = None
-    async with _daily_context_lock(ev):
-        context = await _load_daily_context(ev)
-        target_key = _user_key(ev, target_user_id)
-        if kind in DAILY_HUSBAND_KINDS:
-            held_kind = _group_held_kind(context, target_key, kind)
-            if held_kind:
-                kind = held_kind
-                title = _daily_item_title(kind)
-        bucket = _daily_bucket_name(kind)
-        target_data = context[bucket].get(target_key)
-        # 只读校验，不写回：这里用 get 而非 setdefault，避免仅查询就在内存上下文里建出空桶
-        attempts = context.get('rob_attempts') or {}
-        attempt_key = _rob_attempt_key(kind, robber_id)
-
-        if _wife_state(target_data) != 'owned':
-            refusal = f'对方的{title}已经不在身边了，抢不到了哦~'
-        elif _is_untouchable_wife(target_data):
-            refusal = f'对方这个{title}是别人送的，抢不动哦~'
-        # 与免费路径同源的锁定校验：漏掉它会在扣 10 分后才发现目标受保护。
-        elif _has_card(context, target_key, 'locked'):
-            refusal = f'对方的{title}已经锁定了，今天抢不动哦~'
-        else:
-            # 同上：分组类型按整组查，否则持有另一个游戏的老公也能再抢一个。
-            held_own_kind = _group_held_kind(context, robber_id, kind)
-            if held_own_kind:
-                refusal = f'你今天已经有{_daily_item_title(held_own_kind)}了，先离婚再抢吧~'
-            elif _has_active_wife(context[bucket].get(robber_id)):
-                refusal = f'你今天已经有{title}了，先离婚再抢吧~'
-
-        if refusal is None:
-            # 只有还没抢过时才提示走免费路径；抢过 1~2 次的才允许付费再抢。
-            # 兼容 wife 的 legacy 裸键（旧代码写入的是 user_id 而非 kind:user_id）。
-            used = int(attempts.get(attempt_key) or 0)
-            if used == 0 and kind == 'wife' and attempts.get(robber_id) is True:
-                used = 1
-            # 主人抢老婆不记次数，attempts 恒为空；放行主人走积分流程，否则「再抢」永远提示没抢过。
-            if used == 0 and not _is_master(ev):
-                normal_cmd = retry_words[0].replace('再抢', '抢')
-                refusal = f'你今天还没抢过{title}呢，直接发【{normal_cmd} @对方】就行~'
-            elif not _is_master(ev) and used >= _rob_daily_limit():
-                refusal = f'今天已经抢过 {used} 次{title}啦，每天最多 {_rob_daily_limit()} 次~'
-
-    if refusal is not None:
-        return await _safe_send(bot, refusal)
-
-    try:
-        balance = await _get_balance(ev.user_id, ev.bot_id)
-    except RuntimeError as exc:
-        return await _safe_send(bot, str(exc))
-
-    if balance < _rob_cost():
-        return await _safe_send(bot, f'积分不够哦，再抢{title}需要 {_rob_cost()} 分，你还有 {balance} 分。')
-
-    spent = await _spend_points(ev.user_id, ev.bot_id, _rob_cost())
-    if not spent:
-        return await _safe_send(bot, '兑换失败，积分可能刚刚被用掉了，稍后再试试。')
-
-    await _safe_send(bot, f'已消耗 {_rob_cost()} 积分，正在为你再抢一次{title}…')
-    # 把已扣的分数交给入口：force 路径在函数内部不再扣费，若中途被拦下（对方已离婚、
-    # 自己被保护、次数用尽……）入口要按这个数退回去，否则用户白掉一次再抢的钱。
-    await _send_rob_daily(bot, ev, kind, force=True, prepaid=_rob_cost())
-
-
-async def rob_retry_husband(bot: Bot, ev: Event) -> None:
-    await _send_rob_retry_kind(bot, ev, 'husband')
-
-
-async def rob_retry_loli(bot: Bot, ev: Event) -> None:
-    await _send_rob_retry_kind(bot, ev, 'loli')
-
-
-async def rob_retry_shota(bot: Bot, ev: Event) -> None:
-    await _send_rob_retry_kind(bot, ev, 'shota')
-
-
-# 前缀触发（带参数）：与普通抢命令一致，前缀命中后由目标解析在内部做错误提示
-@rob_sv.on_prefix(
-    ROB_RETRY_COMMANDS['husband'],
-    block=True,
-    to_ai="""消耗积分再抢一次老公（消耗积分再抢，仍受当日抢夺次数上限约束）。
-    当用户说“再抢老公”“重新抢老公”时调用。
-    Args:
-        text: 目标用户，通常是 @用户 或用户 ID。
-    """,
-    covers=['消耗积分重试抢夺今日老公'],
-    aliases=['今日老婆·再抢老公'],
-)
-async def rob_retry_husband_prefix(bot: Bot, ev: Event) -> None:
-    await rob_retry_husband(bot, ev)
-
-
-@rob_sv.on_prefix(
-    ROB_RETRY_COMMANDS['loli'],
-    block=True,
-    to_ai="""消耗积分再抢一次萝莉（消耗积分再抢，仍受当日抢夺次数上限约束）。
-    当用户说“再抢萝莉”“重新抢萝莉”时调用。
-    Args:
-        text: 目标用户，通常是 @用户 或用户 ID。
-    """,
-    covers=['消耗积分重试抢夺今日萝莉'],
-    aliases=['今日老婆·再抢萝莉'],
-)
-async def rob_retry_loli_prefix(bot: Bot, ev: Event) -> None:
-    await rob_retry_loli(bot, ev)
-
-
-@rob_sv.on_prefix(
-    ROB_RETRY_COMMANDS['shota'],
-    block=True,
-    to_ai="""消耗积分再抢一次正太（消耗积分再抢，仍受当日抢夺次数上限约束）。
-    当用户说“再抢正太”“重新抢正太”时调用。
-    Args:
-        text: 目标用户，通常是 @用户 或用户 ID。
-    """,
-    covers=['消耗积分重试抢夺今日正太'],
-    aliases=['今日老婆·再抢正太'],
-)
-async def rob_retry_shota_prefix(bot: Bot, ev: Event) -> None:
-    await rob_retry_shota(bot, ev)
-
-
-# 裸命令同样必须注册：on_prefix 要求消息长于命令本身，只发「再抢老公」不会有任何响应。
-@rob_sv.on_fullmatch(
-    ROB_RETRY_COMMANDS['husband'],
-    block=True,
-    to_ai="""消耗积分再抢一次老公，需在命令后 @ 目标。
-    当用户只发“再抢老公”但没说目标时调用。
-    Args:
-        text: 无需参数，留空。
-    """,
-    covers=['消耗积分重试抢夺今日老公'],
-    aliases=['今日老婆·再抢老公'],
-)
-async def rob_retry_husband_bare(bot: Bot, ev: Event) -> None:
-    await rob_retry_husband(bot, ev)
-
-
-@rob_sv.on_fullmatch(
-    ROB_RETRY_COMMANDS['loli'],
-    block=True,
-    to_ai="""消耗积分再抢一次萝莉，需在命令后 @ 目标。
-    当用户只发“再抢萝莉”但没说目标时调用。
-    Args:
-        text: 无需参数，留空。
-    """,
-    covers=['消耗积分重试抢夺今日萝莉'],
-    aliases=['今日老婆·再抢萝莉'],
-)
-async def rob_retry_loli_bare(bot: Bot, ev: Event) -> None:
-    await rob_retry_loli(bot, ev)
-
-
-@rob_sv.on_fullmatch(
-    ROB_RETRY_COMMANDS['shota'],
-    block=True,
-    to_ai="""消耗积分再抢一次正太，需在命令后 @ 目标。
-    当用户只发“再抢正太”但没说目标时调用。
-    Args:
-        text: 无需参数，留空。
-    """,
-    covers=['消耗积分重试抢夺今日正太'],
-    aliases=['今日老婆·再抢正太'],
-)
-async def rob_retry_shota_bare(bot: Bot, ev: Event) -> None:
-    await rob_retry_shota(bot, ev)
+        return _ROB_COST_DEFAULT
 
 
 # ── 锁定老婆（消耗 50 积分，今日内无法被抢夺） ──────────────────────────────
