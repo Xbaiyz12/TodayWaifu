@@ -13,7 +13,11 @@ from urllib.response import addinfourl
 
 from PIL import Image, UnidentifiedImageError
 
-IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'}
+# 必须与 constants.IMAGE_EXTENSIONS 保持一致：本模块只负责「能不能读进来」，那边的清单
+# 决定「本地目录里哪些文件算图片」，两份不一致就会出现「图库/目录里的能抽到，用户上传的
+# 却被判不是图片」。本模块按文件路径被单独加载，因此无法 import 那份常量，只能靠测试
+# （tests/test_image_input.py 的清单一致性用例）锁住。
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif'}
 
 # 与 net._open_direct 同义：本模块按文件路径被单独加载，故不引用包内模块。
 _NO_PROXY_OPENER = build_opener(ProxyHandler({}))
@@ -81,7 +85,8 @@ def detect_image_suffix(data: bytes, source: str, max_pixels: int = MAX_IMAGE_PI
     白名单内、或解码过程中的累计像素越界，均返回空串表示拒绝。
 
     `max_pixels` 让调用方按场景放宽上限；上传路径另有一套更宽的口径
-    （见 UPLOAD_MAX_PIXELS），下载路径仍按默认的 MAX_IMAGE_PIXELS 收紧。
+    （见 UPLOAD_MAX_PIXELS），下载路径按解码侧的像素上限（见
+    image_shrink.MAX_DECODE_PIXELS）传入，避免把 20MP 以上的正常原图误判成坏图。
     """
     try:
         with Image.open(BytesIO(data)) as image:

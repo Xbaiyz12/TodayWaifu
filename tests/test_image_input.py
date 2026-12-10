@@ -9,6 +9,7 @@
 # 因此本文件守护：三类来源（消息段 / image_list / image）合并去重且保持原序（顺序会影响
 # 落盘命名）、缺少可选字段的事件按「无图片」处理（b36eaa8）、非图片载荷在读入阶段即被
 # 拒绝、合法的 PNG/JPEG/WEBP 不被误杀，以及 image_hash_id 的取值保持向后兼容。
+import ast
 import base64
 import unittest
 import importlib.util
@@ -224,7 +225,61 @@ class UploadImageTests(unittest.TestCase):
                 pass
 
         with patch.object(image_input._NO_PROXY_OPENER, 'open', return_value=_BrokenResponse()):
-            self.assertIsNone(
-                image_input.prepare_upload_image('https://example.com/a.jpg', 64 * 1024 * 1024)
-            )
+            self.assertIsNone(image_input.prepare_upload_image('https://example.com/a.jpg', 64 * 1024 * 1024))
 
+
+class ImageExtensionContractTests(unittest.TestCase):
+    """扩展名白名单必须在三条路径上一致：识别、读取、上传。
+
+    图库会下发 AVIF（Pillow 11+ 可解），constants.IMAGE_EXTENSIONS 决定「本地目录里
+    哪些文件算图片」，image_input 则自己维护一份同名清单（本模块按文件路径被单独加载，
+    无法 import 包内常量）。此前只改了 constants 那份，于是同一张 AVIF：图库下发的能
+    抽到、能发出，用户自己上传的却被判「不是可用图片」，而且拒收文案不带原因。
+
+    这类漂移不会报错、只会安静地少支持一种格式，故用一致性断言锁住两份清单。
+    """
+
+    @staticmethod
+    def _avif_bytes() -> bytes:
+        from io import BytesIO
+
+        from PIL import Image
+
+        if 'AVIF' not in Image.SAVE:
+            raise unittest.SkipTest('当前 Pillow 未编译 AVIF 支持')
+        buffer = BytesIO()
+        Image.new('RGB', (16, 16), 'red').save(buffer, format='AVIF')
+        return buffer.getvalue()
+
+    def test_read_path_accepts_avif(self) -> None:
+        # 识别与读取必须同时放行：只让 detect_image_suffix 认出而不让 read_image_bytes
+        # 返回，结果仍是「上传失败」，用户看不到任何差别
+        image_input = _load_module()
+        payload = self._avif_bytes()
+        self.assertEqual(image_input.detect_image_suffix(payload, 'a.avif'), '.avif')
+        encoded = 'base64://' + base64.b64encode(payload).decode()
+        result = image_input.read_image_bytes(encoded, 1024 * 1024)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result[1], '.avif')
+
+    def test_upload_keeps_avif_bytes_unchanged(self) -> None:
+        image_input = _load_module()
+        payload = self._avif_bytes()
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'a.avif'
+            path.write_bytes(payload)
+            self.assertEqual(image_input.prepare_upload_image(str(path), 1024 * 1024), (payload, '.avif'))
+
+    def test_extension_list_matches_constants(self) -> None:
+        # 反向也测：constants 增删格式时，上传/读取入口必须同步，否则又是一半支持
+        constants = (ROOT / 'TodayWaifu' / 'constants.py').read_text(encoding='utf-8-sig')
+        declared: set[str] | None = None
+        for node in ast.parse(constants).body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == 'IMAGE_EXTENSIONS' for target in node.targets
+            ):
+                declared = set(ast.literal_eval(node.value))
+                break
+        self.assertIsNotNone(declared, 'constants.py 里找不到 IMAGE_EXTENSIONS 字面量')
+        self.assertEqual(_load_module().IMAGE_EXTENSIONS, declared)

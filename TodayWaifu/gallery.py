@@ -59,6 +59,7 @@ from .constants import (
 )
 from .file_cache import read_url_cache, write_url_cache
 from .image_input import detect_image_suffix
+from .image_shrink import MAX_DECODE_PIXELS
 from .circuit_breaker import CircuitBreaker
 
 
@@ -415,8 +416,9 @@ def _download_image_sync(url: str) -> bytes:
     except TimeoutError as exc:
         raise RuntimeError('下载图片超时。') from exc
     # 图库字节不能直接当图片：格式/结构/像素不达标即抛错，由调用方回退本地图。
-    # 上限取 40MP 对齐 image_shrink.MAX_DECODE_PIXELS——默认 16MP 会误杀 20MP+ 的原图。
-    if not detect_image_suffix(data, url, 40_000_000):
+    # 上限直接取解码侧常量：与 image_shrink 保持一致，改一处即同步（此前硬编码 40MP，
+    # 注释写着「对齐 MAX_DECODE_PIXELS」却没有引用，两处迟早漂移）。
+    if not detect_image_suffix(data, url, MAX_DECODE_PIXELS):
         raise RuntimeError('图库返回的内容不是可用图片（可能已损坏、格式不支持或像素超限）。')
     return data
 
