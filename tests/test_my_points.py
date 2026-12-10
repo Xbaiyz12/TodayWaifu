@@ -6,6 +6,10 @@
 - 不判总开关：积分功能关闭后仍回「0 分」，用户会以为自己的积分被清了；
 - 挂 pm：core 对权限不足是静默跳过，普通成员发出去只会看到「机器人没反应」。
 
+余额回复里列出的「消耗方式」同样算契约：它是一条命令索引，写出一条不存在的命令等于
+教用户发无效消息，写死金额则会在管理员改价后变成错误信息。因此这里同时校验「只列真实
+存在的入口」与「金额来自配置」。
+
 因此本文件用真实处理器 + 桩跑行为，而不是比对源码文本。
 """
 
@@ -23,30 +27,53 @@ SHARED = ROOT / 'TodayWaifu' / 'shared.py'
 USER = '20001'
 
 
-def _extract_handler(namespace: dict[str, object]):
-    """抽出处理器并去掉装饰器：装饰器依赖 gsuid_core 的 SV，测试环境没有。"""
+def _extract(names: tuple[str, ...], namespace: dict[str, object]) -> dict[str, object]:
+    """抽出指定函数并去掉装饰器：装饰器依赖 gsuid_core 的 SV，测试环境没有。"""
     tree = ast.parse(MODULE.read_text(encoding='utf-8'))
+    found: list[ast.AST] = []
     for node in tree.body:
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == 'my_points':
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
             node.decorator_list = []
-            harness = ast.Module(body=[node], type_ignores=[])
-            exec(compile(harness, str(MODULE), 'exec'), namespace)  # noqa: S102
-            return namespace['my_points']
-    raise AssertionError('my_points.py 里找不到 my_points')
+            found.append(node)
+    missing = set(names) - {node.name for node in found}  # type: ignore[attr-defined]
+    if missing:
+        raise AssertionError(f'my_points.py 里找不到 {sorted(missing)}')
+    exec(compile(ast.Module(body=found, type_ignores=[]), str(MODULE), 'exec'), namespace)  # noqa: S102
+    return namespace
 
 
 class MyPointsTests(unittest.IsolatedAsyncioTestCase):
-    def _build(self, balance: object = 321, economy: bool = True, balance_error: Exception | None = None):
+    def _build(
+        self,
+        balance: object = 321,
+        economy: bool = True,
+        balance_error: Exception | None = None,
+        *,
+        specify: int = 100,
+        reroll: int = 10,
+        rob: int = 10,
+        lock: int = 50,
+        secondhand: int = 20,
+        gain: int = 20,
+    ):
         send = AsyncMock(return_value=[])
         get_balance = AsyncMock(side_effect=balance_error) if balance_error else AsyncMock(return_value=balance)
-        handler = _extract_handler(
+        namespace = _extract(
+            ('_spend_hint', 'my_points'),
             {
                 '_safe_send': send,
                 '_get_balance': get_balance,
                 'economy_enabled': lambda: economy,
-            }
+                # 只认「指定老婆」这一个键：其它键走 default，与真实 _cfg_int 行为一致
+                '_cfg_int': lambda key, default=0, minimum=0: specify if key == 'DailyWifeSpecifyCost' else default,
+                'daily_points': lambda: gain,
+                '_reroll_cost': lambda: reroll,
+                '_rob_cost': lambda: rob,
+                '_LOCK_WIFE_COST': lock,
+                'SECONDHAND_GIFT_COST': secondhand,
+            },
         )
-        return handler, send, get_balance
+        return namespace['my_points'], send, get_balance
 
     def _event(self, group_id: str | None = '100') -> SimpleNamespace:
         return SimpleNamespace(group_id=group_id, user_id=USER, bot_id='onebot')
@@ -91,6 +118,38 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
         handler, send, _ = self._build(balance=0)
         await handler(object(), self._event())
         self.assertIn('你当前的积分：0', send.await_args.args[1])
+
+    async def test_reply_lists_every_real_spend_path(self) -> None:
+        """回复里的消耗清单必须完整，且不能出现没有实现的命令。
+
+        曾经的文案写「可用于指定老婆、换老婆、抢老婆再抢」，而老婆根本没有「再抢」词表
+        （只有老公/萝莉/正太有），用户照着发出去只会没有任何响应。这里把五条真实入口
+        钉死，防止再漏掉任何一条扣费点。
+        """
+        handler, send, _ = self._build()
+        await handler(object(), self._event())
+        text = send.await_args.args[1]
+
+        for entry in ('指定老婆', '换老婆', '抢', '锁定老婆', '转送'):
+            self.assertIn(entry, text, f'消耗清单漏了「{entry}」')
+        self.assertNotIn('再抢老婆', text, '老婆没有「再抢」命令，不能写进消耗清单')
+        # 再抢这一行必须点明只对老公/萝莉/正太有效，否则又是在教用户发无效命令
+        self.assertIn('再抢老公/萝莉/正太', text)
+
+    async def test_amounts_follow_config(self) -> None:
+        """金额必须现读配置：写死会在管理员改价后变成错误信息。"""
+        handler, send, _ = self._build(specify=55, reroll=33, rob=7, lock=77, secondhand=9, gain=44)
+        await handler(object(), self._event())
+        text = send.await_args.args[1]
+
+        self.assertIn('指定老婆 55 分', text)
+        self.assertNotIn('指定老婆 100', text)
+        self.assertIn('换老婆 33 分', text)
+        self.assertIn('抢 7 分/次', text)
+        self.assertIn('锁定老婆 77 分', text)
+        self.assertIn('别人送的老婆 9 分', text)
+        # 每日产出也走配置，别写死 20
+        self.assertIn('+44', text)
 
 
 class PointsSVAccessTests(unittest.TestCase):

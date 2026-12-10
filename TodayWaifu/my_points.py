@@ -11,8 +11,37 @@
 
 from __future__ import annotations
 
-from .points import _get_balance, economy_enabled
+from .rob import _LOCK_WIFE_COST, _rob_cost
+from .gift import SECONDHAND_GIFT_COST
+from .points import _get_balance, daily_points, economy_enabled
 from .shared import Bot, Event, _safe_send, points_view_sv, daily_subcommand_sv
+from .divorce import _reroll_cost
+from .constants import _cfg_int
+
+
+def _spend_hint() -> str:
+    """列出当前真正会扣积分的入口。
+
+    金额一律现读配置而不是写死：指定/换老婆/抢的单价都能在控制台改，写死会在改价后
+    立刻变成错误信息，用户按文案攒分却扣不动。
+
+    这里只列**实际存在**的用法。老婆没有「再抢」词表——直接再发一次「抢老婆」就是从第
+    2 次起计费的入口（见 rob.ROB_RETRY_COMMANDS 上方的说明），把它写成一条命令只会让
+    用户发出去没有任何反应。
+    """
+    specify = _cfg_int('DailyWifeSpecifyCost', 100)
+    rob = _rob_cost()
+    return '\n'.join(
+        (
+            '消耗方式：',
+            f'· 指定老婆 {specify} 分（如「今日老婆 今汐」，主人免费）',
+            f'· 换老婆 {_reroll_cost()} 分',
+            f'· 抢 {rob} 分/次（当天第 1 次免费，老婆/老公/萝莉/正太同价）',
+            f'· 再抢老公/萝莉/正太 {rob} 分/次（老婆没有「再抢」，再发一次「抢老婆」即可）',
+            f'· 锁定老婆 {_LOCK_WIFE_COST} 分（当天不能被抢）',
+            f'· 转送抢来的或别人送的老婆 {SECONDHAND_GIFT_COST} 分',
+        )
+    )
 
 
 @points_view_sv.on_fullmatch(
@@ -39,7 +68,12 @@ async def my_points(bot: Bot, ev: Event) -> None:
         # _get_balance 已把数据库异常收敛成用户可读的 RuntimeError；
         # 直接把原因转达，避免「查不了」表现成「没反应」。
         return await _safe_send(bot, str(exc))
-    await _safe_send(bot, f'你当前的积分：{balance}\n积分跨群共用，可用于指定老婆、换老婆、抢老婆再抢。')
+    await _safe_send(
+        bot,
+        f'你当前的积分：{balance}\n'
+        f'积分跨群共用；每天首次抽卡 +{daily_points()}（老婆、老公、萝莉、正太各一次）。\n\n'
+        f'{_spend_hint()}',
+    )
 
 
 # 「今日老婆 积分」与「我的积分」等价。挂子命令 SV 是因为别的 SV 带 pm=1，
