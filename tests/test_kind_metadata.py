@@ -77,9 +77,11 @@ class DailyKindMetadataTests(unittest.TestCase):
         self.assertEqual(kinds.daily_kind_metadata('normal').bucket, 'normal_wives')
         self.assertEqual(kinds.daily_kind_metadata('normal').role_mode, 'normal')
         self.assertEqual(kinds.daily_kind_metadata('normal').text_template_key, 'DailyWifeNormalTextTemplate')
+        # 五个老公池共用一份抢/送文案配置，默认文案因此用 {title} 占位而不是写死游戏名：
+        # 写死的话，用户清空配置后所有池都会显示「鸣潮老公」，与他实际抢到的池子不符。
         self.assertEqual(
             kinds.daily_kind_metadata('husband').gift_success_default,
-            '你把今天的鸣潮老公{name}送给了对方！',
+            '你把今天的{title}{name}送给了对方！',
         )
 
     def test_every_game_has_an_isolated_husband_kind(self) -> None:
@@ -95,16 +97,17 @@ class DailyKindMetadataTests(unittest.TestCase):
         self.assertEqual(len(buckets), len(kinds.DAILY_HUSBAND_KINDS))
         templates = {kinds.daily_kind_metadata(kind).text_template_key for kind in kinds.DAILY_HUSBAND_KINDS}
         self.assertEqual(len(templates), len(kinds.DAILY_HUSBAND_KINDS))
-        # 五个老公池共用同一组抢/送配置：玩家开的是「抢老公」这件事，不是某个作品；
-        # 而每池的默认文案必须带上自己的游戏名，否则抢到异环老公会提示「抢到了老公」。
+        # 五个老公池共用同一组抢/送配置：玩家开的是「抢老公」这件事，不是某个作品。
+        # 默认文案用 {title} 占位，由渲染时填入具体池名（鸣潮老公/异环老公……），
+        # 这样共用键与「每池文案不同」不再矛盾。
         rob_keys = {kinds.daily_kind_metadata(kind).rob_enabled_key for kind in kinds.DAILY_HUSBAND_KINDS}
         gift_keys = {kinds.daily_kind_metadata(kind).gift_enabled_key for kind in kinds.DAILY_HUSBAND_KINDS}
         self.assertEqual(rob_keys, {'DailyHusbandRobEnabled'})
         self.assertEqual(gift_keys, {'DailyHusbandGiftEnabled'})
         for kind in kinds.DAILY_HUSBAND_KINDS:
             metadata = kinds.daily_kind_metadata(kind)
-            self.assertIn(metadata.title, metadata.rob_success_default, kind)
-            self.assertIn(metadata.title, metadata.gift_success_default, kind)
+            self.assertIn('{title}', metadata.rob_success_default, kind)
+            self.assertIn('{title}', metadata.gift_success_default, kind)
 
     def test_husband_game_labels_round_trip(self) -> None:
         kinds = _load_module()

@@ -1,38 +1,52 @@
 """每日首次有效指令的产出：积分与好感度各发放一次。
 
-用一个按天的 marker 记录「今天是否已发过」，与每日记录同源落库，因此跨进程、
-跨重启都只发一次。marker 键按「性别组 + 用户 + 机器人」维度：同一天先抽老婆还是
-先抽老公各发一次，但同一个组内换游戏不会重复领取——老婆池与老公池各自组内互斥，
-一天最多各持有一个，因此这份产出每人在每组内也只有一次。
+marker 按「性别组 + 用户 + 机器人 + 日期」记录，并且**不落在群上下文里**：每日记录以
+(日期, bot, 群) 为分片存储，把 marker 放进群分片会让「每人每天一份」变成「每个群一份」——
+同一个人在三个群各抽一次就能领三次积分，与文档承诺的「每天首次」不符。因此 marker 单独
+写入固定的 ``__reward__`` 分区，跨群共享。代价是每天多一次主键查询（SQLite 上约 1ms）。
 """
 
 from __future__ import annotations
 
+import asyncio
+
 from .favor import daily_favor_gain, reward_daily_favor
+from .paths import _today_key
+from .models import DailyWifeRecord
 from .points import _add_points, daily_points, economy_enabled
 from .shared import (
     LOG_PREFIX,
     Event,
     logger,
     _user_key,
-    _daily_context_lock,
-    _load_daily_context,
-    _save_daily_records,
 )
-from .constants import DAILY_WIFE_KINDS, DAILY_FAVOR_KINDS, DAILY_HUSBAND_KINDS
+from .constants import DAILY_FAVOR_KINDS, DAILY_HUSBAND_KINDS, DAILY_MUTEX_WIFE_KINDS
 
 # 每日发放标记所在桶：沿用 marker 语义，值为 True。
 _DAILY_REWARD_BUCKET = 'daily_rewards'
+
+# 发放标记的固定分区。不用真实群号做分区，是因为它需要在所有群之间共享；
+# 也不用空串，避免与「私聊上下文（group_id='direct'）」混淆。
+_REWARD_SCOPE = '__reward__'
+
+# 跨群判定的进程内串行锁：读-判-写之间需要独占，否则同一用户在两个群同时抽卡时，
+# 两条命令可能都读到「未发放」并各发一份。跨进程仍有窗口，但原实现连进程内都不原子。
+_REWARD_MARKER_LOCK = asyncio.Lock()
+
 # 带角色名的条目才发放好感度；萝莉/正太无角色名，不参与。清单统一放在 constants，
 # 与离婚惩罚共用同一份，避免两处各写一份后漂移成「抽到加、离婚不扣」。
 _FAVOR_KINDS = DAILY_FAVOR_KINDS
 
 
 def _reward_group(kind: str) -> str:
-    """把池子归并成发奖组：老婆组与老公组各自每天一次，萝莉/正太仍是各自一次。"""
+    """把池子归并成发奖组：老婆组与老公组各自每天一次，萝莉/正太仍是各自一次。
+
+    老婆组用互斥集而非列表用的 `DAILY_WIFE_KINDS`：普通（动漫）老婆同样参与「一天一个
+    老婆」的互斥，奖励也应一并归入同一组，否则抽了普通老婆还能再领一份老婆组奖励。
+    """
     if kind in DAILY_HUSBAND_KINDS:
         return 'husband_group'
-    if kind in DAILY_WIFE_KINDS:
+    if kind in DAILY_MUTEX_WIFE_KINDS:
         return 'wife_group'
     return kind
 
@@ -43,23 +57,53 @@ def _reward_key(ev: Event, kind: str) -> str:
     return f'{_reward_group(kind)}:{_user_key(ev)}'
 
 
+def _reward_scope_key(ev: Event) -> tuple[str, str]:
+    """返回发放标记所在的分区键：(日期, bot)。"""
+    return _today_key(), str(ev.bot_id)
+
+
+async def _load_reward_markers(ev: Event) -> dict[str, object]:
+    """读取该用户所在 bot 当天的全部发放标记。"""
+    day, bot_id = _reward_scope_key(ev)
+    context = await DailyWifeRecord.get_context(day, bot_id, _REWARD_SCOPE)
+    bucket = context.get(_DAILY_REWARD_BUCKET)
+    return bucket if isinstance(bucket, dict) else {}
+
+
+async def _write_reward_marker(ev: Event, key: str, *, granted: bool = True) -> None:
+    """写入或撤销一条发放标记。
+
+    单独按行写入而不是整段上下文覆写：marker 属于全局分区，覆写会连带重写别的用户的
+    标记，且零点高峰时每个用户一次写入就变成一次全表扫。
+    """
+    day, bot_id = _reward_scope_key(ev)
+    if granted:
+        await DailyWifeRecord.apply_rows(
+            [(day, bot_id, _REWARD_SCOPE, _DAILY_REWARD_BUCKET, key, True)],
+            [],
+        )
+    else:
+        await DailyWifeRecord.apply_rows(
+            [],
+            [(day, bot_id, _REWARD_SCOPE, _DAILY_REWARD_BUCKET, key)],
+        )
+
+
 async def _grant_daily_reward(ev: Event, kind: str, role_name: str) -> tuple[int, int]:
     """发放当日首次积分与好感度；已发过则返回 (0, 0)。
 
-    发行标记与记录写入同批次提交：先判定再写入都在锁内完成，避免并发两条指令
-    各自看到「未发过」而重复发放。
+    判定与写入在同一把进程内锁的保护下完成：先读全部标记、确认本组未领，再写标记，
+    最后才发积分。写标记先于发积分，失败时由 `_clear_reward_marker` 回滚，
+    避免「积分发了但标记没写」导致同一天反复领取。
     """
     if not economy_enabled():
         return 0, 0
     key = _reward_key(ev, kind)
-    # 旧版本的标记是「kind:用户」；升级当天若不兼容读取，已经领过的用户会再领一次。
-    legacy_key = f'{kind}:{_user_key(ev)}'
-    async with _daily_context_lock(ev):
-        context = await _load_daily_context(ev)
-        bucket = context.setdefault(_DAILY_REWARD_BUCKET, {})
-        if bucket.get(key) or bucket.get(legacy_key):
+    async with _REWARD_MARKER_LOCK:
+        markers = await _load_reward_markers(ev)
+        if markers.get(key):
             return 0, 0
-        await _save_daily_records(ev, [(_DAILY_REWARD_BUCKET, key, True)])
+        await _write_reward_marker(ev, key)
 
     points = daily_points()
     # 发放失败必须回滚标记，否则用户当天再也领不到这份奖励。
@@ -85,10 +129,8 @@ async def _grant_daily_reward(ev: Event, kind: str, role_name: str) -> tuple[int
 
 async def _clear_reward_marker(ev: Event, key: str) -> None:
     """撤销当日发放标记，让下一次抽卡可以重试发放。"""
-    from .shared import _delete_daily_record
-
     try:
-        await _delete_daily_record(ev, _DAILY_REWARD_BUCKET, key)
+        await _write_reward_marker(ev, key, granted=False)
     except (RuntimeError, OSError, ValueError) as exc:
         logger.warning(f'{LOG_PREFIX} 撤销每日发放标记失败 user={ev.user_id}: {exc!r}')
 

@@ -82,7 +82,12 @@ def _pool_groups(wife_kinds: tuple[str, ...], husband_kinds: tuple[str, ...]) ->
         raise AssertionError('daily_store.py 里找不到 _DAILY_POOL_GROUPS 的构造语句')
     module = ast.Module(body=nodes, type_ignores=[])
     ast.fix_missing_locations(module)
-    namespace = {'DAILY_WIFE_KINDS': wife_kinds, 'DAILY_HUSBAND_KINDS': husband_kinds}
+    # daily_store 的互斥分组用「互斥集」（比列表集多一个 normal），这里按同一口径注入
+    namespace = {
+        'DAILY_WIFE_KINDS': wife_kinds,
+        'DAILY_MUTEX_WIFE_KINDS': (*wife_kinds, 'normal'),
+        'DAILY_HUSBAND_KINDS': husband_kinds,
+    }
     exec(compile(module, str(STORE), 'exec'), namespace)  # noqa: S102
     return namespace['_DAILY_POOL_GROUPS']
 
@@ -237,7 +242,8 @@ class HusbandPoolExclusionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         kinds = _load('per_game_kinds_store', KINDS)
         wife_kinds = ('wife', 'nte', 'pgr', 'endfield', 'silver')
-        all_kinds = (*wife_kinds, *kinds.DAILY_HUSBAND_KINDS)
+        # normal 也在互斥集里，遍历老婆组时会取到它的桶，故一并建桶
+        all_kinds = (*wife_kinds, 'normal', *kinds.DAILY_HUSBAND_KINDS)
         buckets = {kind: kinds.daily_kind_metadata(kind).bucket for kind in all_kinds}
         self.context = {bucket: {} for bucket in buckets.values()}
         # 取自 daily_store 的真实分组，而不是测试自己拼一份

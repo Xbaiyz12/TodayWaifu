@@ -66,7 +66,6 @@ class HusbandScanWiringTests(unittest.TestCase):
             # 注解求值需要该名字，实际不参与逻辑
             'RoleCandidate': Mock,
             '_role_map_title': lambda mode: '老公',
-            '_role_map_title': lambda mode: '老公',
             # 老公有内置对照表（role_id_map.json 的 husband 段），这里指向任意存在的文件
             '_resolve_role_map_path': lambda mode: MAP_PATH,
             '_resolve_role_pile_root': lambda: None,

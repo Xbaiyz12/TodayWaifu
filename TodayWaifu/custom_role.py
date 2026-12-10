@@ -21,13 +21,14 @@ from .shared import (
     LOG_PREFIX,
     IMAGE_EXTENSIONS,
     CUSTOM_ROLE_ID_START,
-    upload_image_max_bytes,
+    OFFICIAL_LIST_IMAGE_LIMIT,
     CUSTOM_ROLE_DELETE_PENDING,
     CUSTOM_ROLE_DELETE_CONFIRM_SECONDS,
     Bot,
     Path,
     Event,
     Message,
+    RoleCandidate,
     MessageSegment,
     PendingCustomRoleDelete,
     logger,
@@ -38,8 +39,12 @@ from .shared import (
     custom_role_sv,
     write_role_map,
     image_upload_sv,
-    _normalize_role_name,
+    _send_role_image,
     _shrink_limit_bytes,
+    _normalize_role_name,
+    _qq_bot_mode_enabled,
+    _is_official_qq_event,
+    upload_image_max_bytes,
     _image_message_from_path,
     _wife_role_source_images,
     _invalidate_candidate_cache,
@@ -155,9 +160,13 @@ def _create_or_get_custom_role_locked(
     # 候选池、同权重随机，同时让默认立绘这个兜底彻底失效（一旦有自定义图就不再取默认）。
     # 结果就是官方立绘被无声挤掉，因此直接拒绝并指向上传命令（确实想换图时上传即可）。
     if mode.key == 'wife' and not allow_existing_source and _wife_role_source_images(role_name):
-        return '', False, (
-            f'【{role_name}】的图片已由 XutheringWavesUID 插件提供，可以直接抽到，无需创建。\n'
-            f'如需替换或补充图片，请发送：上传{mode.title}图片 {role_name}（并附带图片）。'
+        return (
+            '',
+            False,
+            (
+                f'【{role_name}】的图片已由 XutheringWavesUID 插件提供，可以直接抽到，无需创建。\n'
+                f'如需替换或补充图片，请发送：上传{mode.title}图片 {role_name}（并附带图片）。'
+            ),
         )
 
     role_id = _next_custom_role_id(role_map, pile_root)
@@ -612,6 +621,39 @@ async def _send_custom_wife_image_list(bot: Bot, ev: Event, target: str = 'wife'
     if not images:
         return await _safe_send(bot, f'自定义{mode.title}【{role_name}】暂未上传过图片。')
 
+    # 官方机器人既没有「合并转发」这种消息类型，也不允许直接下发图片段：整条列表原样
+    # 发出会静默丢失，用户什么也收不到。改为逐张走共享投递（素材库上传 + Markdown，
+    # 压不进上限时自动只发文字），图片 ID 作为文案随图发出。张数上限避免几十张图刷屏，
+    # 超出的只列 ID，用户仍能照着删除。
+    if _qq_bot_mode_enabled() and _is_official_qq_event(ev):
+        shown = 0
+        skipped = 0
+        overflow: list[str] = []
+        for hash_id, path in images:
+            if not Path(path).is_file():
+                skipped += 1
+                continue
+            if shown >= OFFICIAL_LIST_IMAGE_LIMIT:
+                overflow.append(hash_id)
+                continue
+            shown += 1
+            await _send_role_image(
+                bot,
+                RoleCandidate(name=role_name, role_ids=(), images=()),
+                str(path),
+                f'{role_name} {mode.title}图片ID：{hash_id}',
+                None,
+                False,
+                mode.key,
+            )
+        lines: list[str] = []
+        if skipped:
+            lines.append(f'（另有 {skipped} 张图片读取失败，已跳过）')
+        if overflow:
+            lines.append(f'图片较多，其余 {len(overflow)} 张只列 ID：{" ".join(overflow)}')
+        lines.append(f'删除其中几张：{mode.delete_image_words[0]} {role_name} 图片ID（可一次写多个，用空格或逗号隔开）')
+        return await _safe_send(bot, '\n'.join(lines))
+
     # 以合并转发消息返回：图片较多时逐条发送会刷屏，且 ID 与图片需要成对呈现。
     nodes: list[Message | str] = []
     skipped = 0
@@ -631,10 +673,7 @@ async def _send_custom_wife_image_list(bot: Bot, ev: Event, target: str = 'wife'
     if skipped:
         nodes.append(f'（另有 {skipped} 张图片读取失败，已跳过）')
     # 顺带把删除写法写进合并转发：图多时用户往往只转发这一条，命令拼不出来就只能放弃删除
-    nodes.append(
-        f'删除其中几张：{mode.delete_image_words[0]} {role_name} 图片ID'
-        f'（可一次写多个，用空格或逗号隔开）'
-    )
+    nodes.append(f'删除其中几张：{mode.delete_image_words[0]} {role_name} 图片ID（可一次写多个，用空格或逗号隔开）')
     await _safe_send(bot, MessageSegment.node(nodes))
 
 

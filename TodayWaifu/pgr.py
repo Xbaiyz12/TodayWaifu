@@ -250,11 +250,14 @@ def _stored_pgr_record(raw: object) -> WifeRecord | None:
 
 async def _ensure_daily_pgr_wife_record(
     ev: Event, specified_role: 'RoleCandidate | None' = None
-) -> tuple[WifeRecord | None, str | None]:
-    """返回 (记录, 失败原因)，原因供调用方原样展示。
+) -> tuple[WifeRecord | None, str | None, bool]:
+    """返回 (记录, 失败原因, 是否本次新建)，原因供调用方原样展示。
 
     图库侧的原因（令牌缺失、IP 封禁、限流）必须透传：若吞掉原因只返回 None，
     用户看到的永远是「图库里还没有可用图片」并去传图，排查方向完全跑偏。
+
+    `created` 供「指定老婆」退费使用：并发连点两次时，第二次会复用第一次写下的记录，
+    调用方若仅凭「拿到了指定角色」就认为指定生效，会把两次扣费都留下。
     """
     key = _user_key(ev)
     bucket = _daily_bucket_name('pgr')
@@ -262,10 +265,10 @@ async def _ensure_daily_pgr_wife_record(
     current_raw = context[bucket].get(key)
     # 已离手的记录不参与复用：镜像下方锁内写入时的判定，避免对外表现不一致
     if isinstance(current_raw, dict) and _wife_state(current_raw) != 'owned':
-        return None, None
+        return None, None, False
     current = _stored_pgr_record(current_raw)
     if current is not None:
-        return current, None
+        return current, None, False
 
     if specified_role is not None:
         # 主人指定：跳过随机池，直接锁定指定角色
@@ -273,16 +276,16 @@ async def _ensure_daily_pgr_wife_record(
     else:
         candidates, error = await _load_pgr_wife_candidates_detail()
         if error:
-            return None, error
+            return None, error, False
         if not candidates:
-            return None, None
-        # 以「日期 + 用户」为种子的确定性随机：当天重复调用必然取到同一角色
+            return None, None, False
+        # 以「日期 + 用户」为种子确定性随机：当天重复调用必然取到同一角色
         chosen = _pick_role_record(
             candidates,
             _daily_rng(ev, key, 'pgr_wife'),
         )
     if chosen is None:
-        return None, None
+        return None, None, False
 
     # 读取候选到写入之间存在 await，期间可能已有其它协程写入本用户的记录。因此持锁重新读取
     # 并二次校验：已有记录则复用之，已离手则拒绝覆盖，二者都保证「同一用户当天只有一个」。
@@ -291,14 +294,14 @@ async def _ensure_daily_pgr_wife_record(
         existing_raw = context[bucket].get(key)
         if isinstance(existing_raw, dict) and _wife_state(existing_raw) != 'owned':
             logger.debug(f'{LOG_PREFIX} 写入前发现已离手的战双老婆记录，拒绝覆盖')
-            return None, None
+            return None, None, False
         existing = _stored_pgr_record(existing_raw)
         if existing is not None:
-            return existing, None
+            return existing, None, False
         value = _record_to_dict(chosen, ev, key)
         await _save_daily_records(ev, [(bucket, key, value)])
     logger.info(f'{LOG_PREFIX} 为用户 {key} 生成新的战双老婆: {chosen.name}')
-    return chosen, None
+    return chosen, None, True
 
 
 def _pgr_result_text(record: WifeRecord, user_id: str = '') -> str | None:
@@ -410,7 +413,7 @@ async def _send_daily_pgr_wife(
             if not await _spend_points(ev.user_id, ev.bot_id, specify_cost):
                 return await _safe_send(bot, '兑换失败，积分可能刚刚被用掉了，稍后再试试。')
             specify_charged = True
-        record, error = await _ensure_daily_pgr_wife_record(ev, specified_role=specified_role)
+        record, error, created = await _ensure_daily_pgr_wife_record(ev, specified_role=specified_role)
     if record is None:
         # 抽取失败（图库报错或空池）时指定费用原路退回，不能让用户白扣
         if specify_charged:
@@ -422,6 +425,15 @@ async def _send_daily_pgr_wife(
         return await _safe_send(
             bot,
             f'战双老婆图库里还没有可用图片。\n把图片放成“{root}\\角色名\\图片文件”即可。',
+        )
+    if specify_charged and not created:
+        # 锁内命中了已有记录（并发连点或另一次抽取抢先落库）：指定这次并没有产生新结果，
+        # 费用必须退回，否则连点两次就白扣两份指定积分。
+        await _add_points(ev.user_id, ev.bot_id, specify_cost)
+        specify_charged = False
+        await _safe_send(
+            bot,
+            f'你今天已经抽过战双老婆了，本次指定的 {specify_cost} 积分已退回。',
         )
 
     # 每日首次有效指令的积分与好感度：战双此前整条链路都没调这里，导致只抽战双的用户

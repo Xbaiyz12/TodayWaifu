@@ -22,11 +22,14 @@ from .shared import (
     HELP_ICON_PATH,
     Bot,
     Event,
-    MessageSegment,
     logger,
     help_sv,
     _safe_send,
     register_help,
+    _image_message,
+    _fit_channel_image,
+    daily_subcommand_sv,
+    read_file_bytes_cached,
 )
 from .version import TodayWaifu_version
 from .executor import run_blocking
@@ -156,11 +159,32 @@ def _help_cache_key(
     )
 
 
+def _filter_help_for_pm(data: dict[str, PluginHelp], pm: int) -> dict[str, PluginHelp]:
+    """按权限裁掉管理员指令。
+
+    Core 的渲染器只把 pm 用于版式着色，`need_admin` 字段从未被读取——普通成员看到的
+    帮助图里因此列着一堆自己发出去毫无响应的命令（Core 对权限不足的命令是直接跳过，
+    连提示都没有），只能靠试错发现「哪些不能用」。这里在渲染前按 pm 过滤：
+    主人/超管（0/1）、群主（2）与群管理（3）看到全部，普通成员只留 need_admin=False。
+    """
+    if pm <= 3:
+        return data
+    filtered: dict[str, PluginHelp] = {}
+    for section, help_item in data.items():
+        entries = [item for item in help_item.get('data') or [] if not item.get('need_admin')]
+        # 整节都是管理员命令时直接省掉这一节：留下只有一个标题的空段落，比不显示更困惑
+        if entries:
+            filtered[section] = {'desc': help_item.get('desc', ''), 'data': entries}
+    # 极端情况下（全表都被裁掉）宁可回退完整内容：空帮助图对用户毫无用处
+    return filtered or data
+
+
 def _build_help_inputs(
     plugin_icon_path: Path,
     custom_banner_bg_path: Path | None,
     custom_help_bg_path: Path | None,
     text_path: Path,
+    pm: int,
 ) -> tuple[
     Image.Image,
     dict[str, PluginHelp],
@@ -194,7 +218,8 @@ def _build_help_inputs(
     extra['item_bg'] = buttons.item
 
     # 逐条命令补上图标：help.json 只写命令名，图标需按别名表回查资源目录。
-    return icon, attach_command_icons(_load_help_data(), _ICON_PATH), extra
+    data = attach_command_icons(_load_help_data(), _ICON_PATH)
+    return icon, _filter_help_for_pm(data, pm), extra
 
 
 async def _render_help(
@@ -215,6 +240,7 @@ async def _render_help(
             custom_banner_bg_path,
             custom_help_bg_path,
             text_path,
+            pm,
         )
         return await get_new_help(
             plugin_name='TodayWaifu',
@@ -306,7 +332,24 @@ async def daily_wife_help(bot: Bot, ev: Event) -> list[str] | None:
     else:
         # 命中也要更新 LRU 位置，否则常用键会因其它键写入而被提前淘汰。
         _HELP_CACHE.move_to_end(key)
-    await _safe_send(bot, MessageSegment.image(image))
+    # 帮助图是整张位图，官机下同样受 10MB 上传上限约束：走一遍通道压缩与「能不能发」的
+    # 判定，压不进去就只回一句提示。直接把 bytes 塞进图片段会让官方适配器重试 5 次、
+    # 白等 60 秒，用户看到的是「发了个帮助，半天没反应」。
+    data = await run_blocking(read_file_bytes_cached, Path(image))
+    fitted = await _fit_channel_image(data, bot)
+    if fitted is None:
+        return await _safe_send(bot, '帮助图超过了官方机器人能发的体积上限，本次没有发出来~')
+    await _safe_send(bot, await _image_message(fitted))
+
+
+# 「今日老婆 帮助」在群里的实际形态是「命令=今日老婆、参数=帮助」：它先命中
+# `specify_wife_sv` 的 prefix 处理器，而那个服务是给「指定老婆」用的高权限入口，
+# 普通成员会在这里被 Core 直接跳过，表现为发了帮助却毫无回应。故把同一处理器再挂到
+# 低权限的子命令服务上，让所有人都有入口。fullmatch 的整句写法与带空格写法都要登记。
+daily_subcommand_sv.on_fullmatch(
+    '今日老婆 帮助',
+    block=True,
+)(daily_wife_help)
 
 
 # 注册入口在导入期执行一次：Core 只在插件加载时读取帮助注册表，

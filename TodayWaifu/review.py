@@ -1,3 +1,4 @@
+# AI生成
 """上传图片的审核队列。
 
 上传权限对所有人放开之后，图片不能由上传者自己决定是否入库：先把图片暂存到临时
@@ -33,7 +34,6 @@ from gsuid_core.data_store import get_res_path
 
 from .shared import (
     LOG_PREFIX,
-    upload_image_max_bytes,
     Bot,
     Event,
     DailyWifeConfig,
@@ -45,8 +45,8 @@ from .shared import (
     _safe_send,
     review_view_sv,
     review_admin_sv,
-    _shrink_limit_bytes,
-    _image_message_from_path,
+    upload_image_max_bytes,
+    _fit_image_message_from_path,
 )
 from .executor import run_blocking
 from .image_input import prepare_upload_image
@@ -54,6 +54,14 @@ from .image_input import prepare_upload_image
 # 待审条目保留时长：超过后连同临时图片一并清理，避免无人处理的队列无限增长。
 # 三天足够覆盖「管理员周末没上线」这类空档，又不会长期占用磁盘。
 REVIEW_TTL_SECONDS = 3 * 24 * 3600
+
+# 上传配额：审核链路必须先把原图落盘，若只限制单张体积，任何人都能靠「多发几条」
+# 把磁盘写满（9 张 × 64MB ≈ 576MB，重复数十次即耗尽剩余空间）。三层限制分别约束
+# 单批张数、单用户待审批次与待审图片总字节，任一触发即拒收。数值按「正常用户一次
+# 传一批、管理员三天内处理」的口径设定；调大前先确认磁盘容量与审核响应速度。
+UPLOAD_MAX_IMAGES_PER_BATCH = 9
+MAX_PENDING_ITEMS_PER_USER = 3
+MAX_PENDING_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 
 # 上传通道 → (模块名, 入库函数名)。入库函数由各模块实现：它们掌握自己那份图堆的
 # 命名规则与缓存失效方式，本模块只负责调度，不越界去拼路径。
@@ -363,6 +371,54 @@ async def _stage_safely(
         return [], len(image_refs), '上传暂存失败：请检查插件数据目录的写入权限与磁盘剩余空间。'
 
 
+def _pending_bytes_sync() -> int:
+    """待审图片占用的总字节数。目录读取失败按 0 处理：配额统计本身不能反噬上传。"""
+    total = 0
+    try:
+        entries = list(_pending_root().iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        for path in entry.rglob('*'):
+            try:
+                if path.is_file():
+                    total += path.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+async def _upload_quota_error(ev: Event) -> str | None:
+    """上传前的配额检查；返回错误文案表示拒收。
+
+    按「上传者 + 机器人」统计待审批次：同一用户换机器人上传不应互相挤占名额。
+    统计前调用 `_load_queue`，顺带清理过期条目，避免三天前的残留长期占着配额。
+    检查与入队之间没有锁住整段流程，并发上传可能短暂超出上限 1 批——配额是磁盘
+    保护而非精确计费，这一窗口远小于单批落盘量，可以接受。
+    """
+    user_id = str(getattr(ev, 'user_id', '') or '')
+    # 与入队时写入 item['bot_id'] 的取值口径保持一致，否则同一批上传在统计时对不上号
+    bot_id = str(getattr(ev, 'WS_BOT_ID', '') or getattr(ev, 'bot_id', '') or '')
+    async with _QUEUE_LOCK:
+        data = await run_blocking(_load_queue)
+        pending = [
+            item
+            for item in data['items']
+            if str(item.get('user_id') or '') == user_id and str(item.get('bot_id') or '') == bot_id
+        ]
+    if user_id and len(pending) >= MAX_PENDING_ITEMS_PER_USER:
+        return (
+            f'你还有 {len(pending)} 批图片在等待审核，最多同时提交 '
+            f'{MAX_PENDING_ITEMS_PER_USER} 批，请等管理员处理后再上传。'
+        )
+    used = await run_blocking(_pending_bytes_sync)
+    if used >= MAX_PENDING_TOTAL_BYTES:
+        return '待审核图片总量已达上限，暂时无法接收新上传，请等管理员处理后再试。'
+    return None
+
+
 async def enqueue_upload(
     ev: Event,
     *,
@@ -374,6 +430,13 @@ async def enqueue_upload(
     review_target: tuple[str, str],
 ) -> tuple[dict | None, str | None, int]:
     """落盘到临时目录并排队，返回 (条目, 错误文案, 失败张数)。"""
+    # 单批张数在落盘前拦掉：一条消息带 20 张图时逐张下载会占满审核链路的磁盘与带宽，
+    # 而且审核人一屏也看不完。分批发送对用户是可解释的，比默默截断后不入库更清楚。
+    if len(image_refs) > UPLOAD_MAX_IMAGES_PER_BATCH:
+        return None, f'一次最多上传 {UPLOAD_MAX_IMAGES_PER_BATCH} 张图片，请分批发送。', 0
+    quota_error = await _upload_quota_error(ev)
+    if quota_error is not None:
+        return None, quota_error, 0
     item_id = await _reserve_id()
     pending_dir = _pending_root() / str(item_id)
     try:
@@ -430,9 +493,7 @@ async def _submit_to_review(
     # 豁免放在读配置之前：「审核开着但没设目标」只该挡住普通成员，不能连管理员补图一起堵
     if _uploader_exempt(ev):
         return False
-    gate, review_target = review_gate(
-        review_bot_key(getattr(ev, 'bot_id', ''), getattr(ev, 'bot_self_id', ''))
-    )
+    gate, review_target = review_gate(review_bot_key(getattr(ev, 'bot_id', ''), getattr(ev, 'bot_self_id', '')))
     if gate == 'pass':
         return False
     if gate == 'error' or review_target is None:
@@ -581,9 +642,15 @@ async def send_review_notice(bot: Bot, item: dict) -> str | None:
             continue
         total += 1
         try:
-            message = await _image_message_from_path(image_path, _shrink_limit_bytes(bot))
+            message = await _fit_image_message_from_path(image_path, bot)
         except Exception as exc:
             logger.warning(f'{LOG_PREFIX} 读取待审图片失败 {image_path}: {exc}')
+            failed += 1
+            continue
+        if message is None:
+            # 官机下这张图压不进上传上限：不发出去比发一张注定被拒的图更好——后者会让
+            # 适配器重试 5 次、阻塞整条 WS 下行 60 秒，审核通知反而更晚送达。
+            logger.warning(f'{LOG_PREFIX} 待审图片 {image_path} 超过通道上限，跳过')
             failed += 1
             continue
         # 图片是否发出必须单独判断：审核人看不到图就只能「盲批」，
@@ -598,8 +665,7 @@ async def send_review_notice(bot: Bot, item: dict) -> str | None:
         await _send_to(
             bot,
             item,
-            f'注意：本次有 {failed} 张图片未能发出（共 {total} 张），请勿据此通过，'
-            '可先拒绝并让上传者重发。',
+            f'注意：本次有 {failed} 张图片未能发出（共 {total} 张），请勿据此通过，可先拒绝并让上传者重发。',
             target_type,
             target_id,
             need_id=False,
@@ -670,7 +736,15 @@ def _reviewer_allowed(ev: Event, item: dict) -> bool:
     if str(item.get('review_type')) == 'direct':
         # 指定到人时只认本人：私聊里的 user_pm 与「群主」无关，按身份判定反而会误伤
         return str(getattr(ev, 'user_id', '') or '') == str(item.get('review_id') or '')
-    return _pm(ev) <= 2
+    pm = _pm(ev)
+    # 主人/超管可跨群代审：审核群迁移、原群解散时，管理员仍要能处理积压的上传
+    if pm <= 1:
+        return True
+    if pm > 2:
+        return False
+    # 群主只对自己的群有效。不校验群号时，任意群的群主都能通过/驳回本属其它群的
+    # 待审上传，还会在通知里看到上传者 QQ 与角色名。审核作用域必须与投递目标一致。
+    return str(getattr(ev, 'group_id', '') or '') == str(item.get('review_id') or '')
 
 
 def _permission_text(item: dict) -> str:
@@ -680,6 +754,7 @@ def _permission_text(item: dict) -> str:
 
 
 _ITEM_NO_RE = re.compile(r'#?\s*(\d{1,6})')
+
 
 async def _resolve_item(ev: Event) -> tuple[dict | None, str | None]:
     """定位这次审核针对的条目：优先引用回复，其次消息里的「#编号」。
@@ -881,10 +956,7 @@ async def review_set(bot: Bot, ev: Event) -> None:
         if target is None:
             return await _safe_send(
                 bot,
-                '请指定审核人或审核群，例如：\n'
-                '设置老婆审核 群 123456\n'
-                '设置老婆审核 人 123456\n'
-                '设置老婆审核 当前群',
+                '请指定审核人或审核群，例如：\n设置老婆审核 群 123456\n设置老婆审核 人 123456\n设置老婆审核 当前群',
             )
 
     _save_review_config(
@@ -923,8 +995,7 @@ async def review_enable(bot: Bot, ev: Event) -> None:
         DailyWifeConfig.set_config('DailyWifeReviewEnabled', True)
         return await _safe_send(
             bot,
-            '已开启上传审核，但还没有设置审核目标，上传仍会被拒绝。\n'
-            '请发送：设置老婆审核 群 群号',
+            '已开启上传审核，但还没有设置审核目标，上传仍会被拒绝。\n请发送：设置老婆审核 群 群号',
         )
     DailyWifeConfig.set_config('DailyWifeReviewEnabled', True)
     await _safe_send(bot, f'已开启上传审核，目标：{format_review_target(target)}。')

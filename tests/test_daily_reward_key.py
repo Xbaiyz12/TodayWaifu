@@ -15,6 +15,8 @@ CONSTANTS_PATH = ROOT / 'TodayWaifu' / 'constants.py'
 
 WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
 HUSBAND_KINDS = ('husband', 'nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband')
+# 互斥集比列表集多一个 normal（普通老婆同样算「今天的老婆」，但不进合并列表）
+MUTEX_WIFE_KINDS = (*WIFE_KINDS, 'normal')
 
 
 def _extract(name: str, namespace: dict[str, object]) -> object:
@@ -46,6 +48,7 @@ class RewardKeyTests(unittest.TestCase):
             'Event': object,
             'str': str,
             'DAILY_WIFE_KINDS': WIFE_KINDS,
+            'DAILY_MUTEX_WIFE_KINDS': MUTEX_WIFE_KINDS,
             'DAILY_HUSBAND_KINDS': HUSBAND_KINDS,
         }
         _extract('_reward_group', namespace)

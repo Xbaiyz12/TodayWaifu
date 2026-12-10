@@ -1,3 +1,4 @@
+# AI生成
 """上传审核队列的行为测试。
 
 不导入完整插件包：审核模块只依赖少数外部符号，这里用桩替换 `shared` / `executor` /
@@ -116,6 +117,11 @@ def _load_review() -> types.ModuleType:
     async def _image_message_from_path(path, _limit=None):
         return f'img:{Path(str(path)).name}'
 
+    async def _fit_image_message_from_path(path, _bot=None):
+        # 审核通知现在按「通道能不能发」判定：与 _image_message_from_path 同形，
+        # 差异只在官机压不进上限时返回 None（本套用例不覆盖该分支）。
+        return f'img:{Path(str(path)).name}'
+
     async def _run_blocking(func, *args, **kwargs):
         return func(*args, **kwargs)
 
@@ -127,6 +133,7 @@ def _load_review() -> types.ModuleType:
 
     shared._safe_send = _safe_send
     shared._image_message_from_path = _image_message_from_path
+    shared._fit_image_message_from_path = _fit_image_message_from_path
     _module(f'{_PKG}.executor', run_blocking=_run_blocking)
     _module(f'{_PKG}.image_input', prepare_upload_image=_prepare_upload_image)
 
@@ -365,14 +372,93 @@ class ReviewQueueTests(unittest.TestCase):
         self.assertFalse(Path(item['images'][0]).parent.is_dir())
 
 
+class UploadQuotaTests(unittest.TestCase):
+    """上传配额：只限单张体积时，任何人都能靠「多发几条」把磁盘写满。"""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        STATE.res_root = self.root
+        STATE.sent = []
+        STATE.saved_cfg = {}
+        self.image = _write_image(self.root / 'src.png')
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _enqueue(self, refs=None, **overrides: object):
+        return asyncio.run(
+            review.enqueue_upload(
+                _event(**overrides),
+                kind='custom',
+                target='wife',
+                role_name='娜波摩',
+                title='鸣潮老婆',
+                image_refs=tuple(refs or (str(self.image),)),
+                review_target=('group', '999'),
+            )
+        )
+
+    def test_batch_count_limit_rejects_before_staging(self) -> None:
+        refs = [str(self.image)] * (review.UPLOAD_MAX_IMAGES_PER_BATCH + 1)
+        item, error, failed = self._enqueue(refs)
+        self.assertIsNone(item)
+        self.assertIn(str(review.UPLOAD_MAX_IMAGES_PER_BATCH), str(error))
+        self.assertEqual(failed, 0)
+        # 拒收必须发生在落盘前：否则「先写满再报错」等于配额完全没起作用
+        self.assertEqual(asyncio.run(review.pending_items()), [])
+        self.assertFalse((self.root / 'TodayWaifu' / 'review' / 'queue.json').exists())
+
+    def test_per_user_pending_limit(self) -> None:
+        target = review.MAX_PENDING_ITEMS_PER_USER
+        for _ in range(target):
+            item, error, _ = self._enqueue()
+            self.assertIsNone(error)
+            self.assertIsNotNone(item)
+
+        item, error, failed = self._enqueue()
+        self.assertIsNone(item)
+        self.assertIn('等待审核', str(error))
+        self.assertEqual(failed, 0)
+        self.assertEqual(len(asyncio.run(review.pending_items())), target)
+
+    def test_quota_is_per_user_not_global(self) -> None:
+        for _ in range(review.MAX_PENDING_ITEMS_PER_USER):
+            self._enqueue()
+        # 另一个用户不应被前一个用户的待审批次挤占
+        item, error, _ = self._enqueue(user_id='222')
+        self.assertIsNone(error)
+        self.assertIsNotNone(item)
+
+    def test_total_pending_bytes_limit(self) -> None:
+        # 先落一批文件，再压低总量上限：只有已用量超过上限时才会拒收后续上传
+        first, error, _ = self._enqueue()
+        self.assertIsNone(error)
+        self.assertIsNotNone(first)
+        original = review.MAX_PENDING_TOTAL_BYTES
+        try:
+            review.MAX_PENDING_TOTAL_BYTES = 1
+            item, error, _ = self._enqueue()
+        finally:
+            review.MAX_PENDING_TOTAL_BYTES = original
+        self.assertIsNone(item)
+        self.assertIn('总量已达上限', str(error))
+        # 已落盘的那批不应被配额检查误删
+        self.assertEqual(len(asyncio.run(review.pending_items())), 1)
+
+
 class ReviewerPermissionTests(unittest.TestCase):
     def test_group_review_requires_owner_level(self) -> None:
         item = {'review_type': 'group', 'review_id': '999'}
         self.assertTrue(review._reviewer_allowed(_event(user_pm=0), item))
-        self.assertTrue(review._reviewer_allowed(_event(user_pm=2), item))
+        self.assertTrue(review._reviewer_allowed(_event(user_pm=2, group_id='999'), item))
+        # 群主只在自己的群有效：别的群群主不能决定本群待审图片是否入库
+        self.assertFalse(review._reviewer_allowed(_event(user_pm=2, group_id='222'), item))
         # 3 = 群管理，4/5 = 其他，6 = 普通成员：都不该能决定图片是否入库
-        self.assertFalse(review._reviewer_allowed(_event(user_pm=3), item))
-        self.assertFalse(review._reviewer_allowed(_event(user_pm=6), item))
+        self.assertFalse(review._reviewer_allowed(_event(user_pm=3, group_id='999'), item))
+        self.assertFalse(review._reviewer_allowed(_event(user_pm=6, group_id='999'), item))
+        # 主人/超管保留跨群代审能力（审核群迁移、原群解散时仍能处理积压）
+        self.assertTrue(review._reviewer_allowed(_event(user_pm=1, group_id='222'), item))
 
     def test_direct_review_only_accepts_the_named_user(self) -> None:
         item = {'review_type': 'direct', 'review_id': '888'}
@@ -482,7 +568,7 @@ class ReviewFlowTests(unittest.TestCase):
         self._submit()
         item = asyncio.run(review.pending_items())[0]
 
-        ev = _event(user_id='333', user_pm=2, reply_id='', text=f'#{item["id"]}')
+        ev = _event(user_id='333', user_pm=2, reply_id='', text=f'#{item["id"]}', group_id='999')
         asyncio.run(review.review_approve(self.bot, ev))
 
         self.assertEqual(len(self.finalized), 1)
@@ -508,7 +594,12 @@ class ReviewFlowTests(unittest.TestCase):
         notice_id = asyncio.run(review.pending_items())[0]['review_msg_id']
         self.assertTrue(notice_id)
 
-        asyncio.run(review.review_approve(self.bot, _event(user_id='333', user_pm=2, reply_id=notice_id)))
+        asyncio.run(
+            review.review_approve(
+                self.bot,
+                _event(user_id='333', user_pm=2, reply_id=notice_id, group_id='999'),
+            )
+        )
 
         self.assertEqual(len(self.finalized), 1)
         self.assertEqual(asyncio.run(review.pending_items()), [])
@@ -524,7 +615,7 @@ class ReviewFlowTests(unittest.TestCase):
         self._submit()
         notice_id = asyncio.run(review.pending_items())[0]['review_msg_id']
 
-        asyncio.run(review.review_approve(self.bot, _event(user_pm=2, reply_id=notice_id)))
+        asyncio.run(review.review_approve(self.bot, _event(user_pm=2, reply_id=notice_id, group_id='999')))
 
         self.assertIn('入库失败', str(self.bot.sent[-1][2]))
 
@@ -534,7 +625,7 @@ class ReviewFlowTests(unittest.TestCase):
         item = asyncio.run(review.pending_items())[0]
         pending_dir = Path(item['images'][0]).parent
 
-        asyncio.run(review.review_reject(self.bot, _event(user_pm=2, reply_id=item['review_msg_id'])))
+        asyncio.run(review.review_reject(self.bot, _event(user_pm=2, reply_id=item['review_msg_id'], group_id='999')))
 
         self.assertFalse(pending_dir.exists())
         self.assertEqual(self.finalized, [])
@@ -544,9 +635,9 @@ class ReviewFlowTests(unittest.TestCase):
         STATE.cfg = {'DailyWifeReviewEnabled': True, 'DailyWifeReviewTarget': '群:999'}
         self._submit()
         notice_id = asyncio.run(review.pending_items())[0]['review_msg_id']
-        asyncio.run(review.review_approve(self.bot, _event(user_pm=2, reply_id=notice_id)))
+        asyncio.run(review.review_approve(self.bot, _event(user_pm=2, reply_id=notice_id, group_id='999')))
 
-        asyncio.run(review.review_reject(self.bot, _event(user_pm=2, reply_id=notice_id)))
+        asyncio.run(review.review_reject(self.bot, _event(user_pm=2, reply_id=notice_id, group_id='999')))
 
         self.assertEqual(len(self.finalized), 1)
         self.assertIn('已经被处理过', str(STATE.sent[-1]))
@@ -556,11 +647,29 @@ class ReviewFlowTests(unittest.TestCase):
         self._submit()
         notice_id = asyncio.run(review.pending_items())[0]['review_msg_id']
 
-        asyncio.run(review.review_approve(self.bot, _event(user_pm=6, reply_id=notice_id)))
+        asyncio.run(review.review_approve(self.bot, _event(user_pm=6, reply_id=notice_id, group_id='999')))
 
         self.assertEqual(self.finalized, [])
         self.assertIn('只有群主及以上', str(STATE.sent[-1]))
         self.assertEqual(len(asyncio.run(review.pending_items())), 1)
+
+    def test_other_group_owner_cannot_review(self) -> None:
+        # 待审上传投递到审核群 999，群 222 的群主不能处理：否则任意群的群主都能
+        # 通过/驳回本属其它群的图，并在通知里看到上传者 QQ 与角色名
+        STATE.cfg = {'DailyWifeReviewEnabled': True, 'DailyWifeReviewTarget': '群:999'}
+        self._submit()
+        item = asyncio.run(review.pending_items())[0]
+
+        asyncio.run(
+            review.review_approve(
+                self.bot,
+                _event(user_pm=2, reply_id=item['review_msg_id'], group_id='222'),
+            )
+        )
+
+        self.assertEqual(self.finalized, [])
+        self.assertEqual(len(asyncio.run(review.pending_items())), 1)
+        self.assertIn('只有群主及以上', str(STATE.sent[-1]))
 
 
 class NotifyUploaderTests(unittest.TestCase):

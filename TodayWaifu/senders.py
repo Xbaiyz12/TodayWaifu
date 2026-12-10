@@ -244,6 +244,21 @@ async def _image_message_from_path(path: Path, limit: int | None = None) -> Mess
     return await _image_message(await run_blocking(_shrink_image_sync, data, limit))
 
 
+async def _fit_image_message_from_path(path: Path, bot: Bot | None) -> Message | None:
+    """按当前通道构造图片消息段；官机下压不进上限时返回 None。
+
+    与 `_image_message_from_path` 的区别是「能不能发」也要判：后者只压不判，官机上
+    ``>10MB`` 的图仍会被塞进上传接口，换来 5 次重试、60 秒阻塞和一整批排队的消息。
+    调用方拿到 None 时应把这张图计为发送失败（审核通知会据此提示「有 N 张未能发出」），
+    而不是静默丢掉或继续发一张注定被拒的图。
+    """
+    data = await run_blocking(read_file_bytes_cached, path)
+    fitted = await _fit_channel_image(data, bot)
+    if fitted is None:
+        return None
+    return await _image_message(fitted)
+
+
 async def _acquire_gallery_image(image_url: str) -> bytes:
     """获取图库图片字节，超时仅放弃等待。
 
@@ -393,6 +408,12 @@ IMAGE_DELIVERY_QUEUE_MAX = 512
 
 IMAGE_DELIVERY_WORKERS = 8
 
+# 投递状态挂在事件循环上的属性名。插件热重载会重新执行本模块，模块级的队列与任务表
+# 随之重建，而旧 worker 仍活在旧队列上等任务：每重载一次就多出一批空转协程（实测
+# 8 → 16），并且新模块的队列没有任何消费者，图片会静默积压到有人再触发一次入队。
+# 以 loop 为容器后，重载后的新模块拿到的仍是同一份队列与任务表。
+_DELIVERY_STATE_ATTR = '_todaywaifu_image_delivery_state'
+
 
 @dataclass(frozen=True)
 class _ImageJob:
@@ -406,15 +427,40 @@ class _ImageJob:
     loli_style: bool
 
 
-_IMAGE_DELIVERY_QUEUE: asyncio.Queue[_ImageJob] = asyncio.Queue(maxsize=IMAGE_DELIVERY_QUEUE_MAX)
+def _delivery_state() -> dict[str, object]:
+    """返回当前事件循环的投递状态（队列 + worker 任务表），不存在时创建。
+
+    用内建 dict 而非模块内的数据类承载：热重载后旧实例的类身份已变，`isinstance`
+    会把同一份状态判成「不认识」并重建，防重载的初衷正好落空。
+    """
+    loop = asyncio.get_running_loop()
+    state = getattr(loop, _DELIVERY_STATE_ATTR, None)
+    if not isinstance(state, dict) or 'queue' not in state or 'tasks' not in state:
+        state = {
+            'queue': asyncio.Queue(maxsize=IMAGE_DELIVERY_QUEUE_MAX),
+            'tasks': [],
+        }
+        setattr(loop, _DELIVERY_STATE_ATTR, state)
+    return state
 
 
-_IMAGE_DELIVERY_TASKS: list[asyncio.Task[None]] = []
+def _delivery_queue() -> 'asyncio.Queue[_ImageJob]':
+    """当前事件循环的投递队列。"""
+    queue = _delivery_state()['queue']
+    assert isinstance(queue, asyncio.Queue)
+    return queue
+
+
+def _delivery_tasks() -> list['asyncio.Task[None]']:
+    """当前事件循环的 worker 任务表。"""
+    tasks = _delivery_state()['tasks']
+    assert isinstance(tasks, list)
+    return tasks
 
 
 async def _image_delivery_worker() -> None:
     while True:
-        job = await _IMAGE_DELIVERY_QUEUE.get()
+        job = await _delivery_queue().get()
         try:
             if job.loli_style:
                 await _deliver_loli_result_image(
@@ -426,10 +472,13 @@ async def _image_delivery_worker() -> None:
                 )
         except asyncio.CancelledError:
             raise
-        except (OSError, RuntimeError, TimeoutError, ValueError, TypeError) as exc:
-            logger.warning(f'{LOG_PREFIX} 图片投递失败({job.kind}): {exc}')
+        except Exception as exc:
+            # 不枚举异常类型：图片投递会穿过下载、Pillow、适配器与平台 SDK，任何一层抛出的
+            # AttributeError / KeyError / JSONDecodeError 都不该终止长驻 worker。此前用
+            # 白名单时，一个未列出的异常就会让 worker 静默退出，投递能力随每次意外单调下降。
+            logger.warning(f'{LOG_PREFIX} 图片投递失败({job.kind}): {exc!r}')
         finally:
-            _IMAGE_DELIVERY_QUEUE.task_done()
+            _delivery_queue().task_done()
 
 
 def start_image_delivery_workers() -> None:
@@ -438,13 +487,14 @@ def start_image_delivery_workers() -> None:
     维护循环与入队路径都会调用本函数，因此必须幂等：仅在数量不足时创建新任务，已存在
     或正在退出的任务不受影响。
     """
-    while len(_IMAGE_DELIVERY_TASKS) < IMAGE_DELIVERY_WORKERS:
-        _IMAGE_DELIVERY_TASKS.append(asyncio.create_task(_image_delivery_worker()))
+    tasks = _delivery_tasks()
+    while len(tasks) < IMAGE_DELIVERY_WORKERS:
+        tasks.append(asyncio.create_task(_image_delivery_worker()))
 
 
 async def stop_image_delivery_workers() -> None:
-    tasks = list(_IMAGE_DELIVERY_TASKS)
-    _IMAGE_DELIVERY_TASKS.clear()
+    tasks = list(_delivery_tasks())
+    _delivery_tasks().clear()
     for task in tasks:
         task.cancel()
     if tasks:
@@ -454,16 +504,24 @@ async def stop_image_delivery_workers() -> None:
 def _prune_image_delivery_workers() -> None:
     """移除已结束的 worker 任务并补足数量。
 
-    worker 因未捕获异常退出时，其任务句柄仍留在表中，若只按数量判断便会误认为投递能力
-    充足，能力将随每次意外单调下降。先剔除已完成任务再补齐，可使该状态自愈。
+    worker 因意外退出时，其任务句柄仍留在表中，若只按数量判断便会误认为投递能力充足，
+    能力将随每次意外单调下降。先剔除已完成任务再补齐，可使该状态自愈。
     """
-    _IMAGE_DELIVERY_TASKS[:] = [task for task in _IMAGE_DELIVERY_TASKS if not task.done()]
+    tasks = _delivery_tasks()
+    tasks[:] = [task for task in tasks if not task.done()]
     start_image_delivery_workers()
 
 
 def image_delivery_backlog() -> int:
-    """返回当前队列积压量，供可观测性使用；读取不产生副作用。"""
-    return _IMAGE_DELIVERY_QUEUE.qsize()
+    """返回当前队列积压量，供可观测性使用；读取不产生副作用。
+
+    没有运行中的事件循环时（如控制台在启动前调用）返回 0：此处只做观测，不应因为
+    「还没开始跑」而抛异常打断调用方。
+    """
+    try:
+        return _delivery_queue().qsize()
+    except RuntimeError:
+        return 0
 
 
 async def _enqueue_image_job(job: _ImageJob) -> bool:
@@ -477,7 +535,7 @@ async def _enqueue_image_job(job: _ImageJob) -> bool:
     # 故在每次入队前自愈式补齐 worker
     _prune_image_delivery_workers()
     try:
-        _IMAGE_DELIVERY_QUEUE.put_nowait(job)
+        _delivery_queue().put_nowait(job)
         return True
     except asyncio.QueueFull:
         logger.warning(f'{LOG_PREFIX} 图片投递队列已满({IMAGE_DELIVERY_QUEUE_MAX})，本次只发送文字')

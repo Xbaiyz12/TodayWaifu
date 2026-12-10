@@ -12,14 +12,13 @@ import json
 import time
 import shutil
 
-from .daily_reward import _daily_reward_text
 from .review import _submit_to_review, move_staged_images
 from .shared import (
     LOG_PREFIX,
     IMAGE_EXTENSIONS,
     CACHE_TTL_SECONDS,
-    upload_image_max_bytes,
     DEFAULT_GALLERY_BASE_URL,
+    OFFICIAL_LIST_IMAGE_LIMIT,
     GALLERY_HTTP_TIMEOUT_SECONDS,
     Bot,
     Path,
@@ -51,9 +50,12 @@ from .shared import (
     _daily_context_lock,
     _load_daily_context,
     _save_daily_records,
-    _http_get_with_retry,
-    _send_loli_result_image,
     _shrink_limit_bytes,
+    _http_get_with_retry,
+    _qq_bot_mode_enabled,
+    _is_official_qq_event,
+    upload_image_max_bytes,
+    _send_loli_result_image,
     _image_message_from_path,
 )
 from .executor import run_blocking
@@ -62,6 +64,7 @@ from .image_input import (
     collect_image_refs,
     prepare_upload_image,
 )
+from .daily_reward import _daily_reward_text
 from .source_cache import AsyncSourceCache
 
 _LOLI_SOURCE_CACHE = AsyncSourceCache[tuple[str, ...]](CACHE_TTL_SECONDS, max_entries=4)
@@ -448,9 +451,7 @@ async def _send_upload_loli(bot: Bot, ev: Event) -> None:
             saved.append(path)
 
     if not saved:
-        return await _send_loli_text(
-            bot, '上传失败：图片读取不到或超过上传体积上限，请直接把图片发出来再试一次。'
-        )
+        return await _send_loli_text(bot, '上传失败：图片读取不到或超过上传体积上限，请直接把图片发出来再试一次。')
 
     ids = [_loli_image_hash_id(p) for p in saved]
     lines = [f'萝莉图片上传成功，共 {len(saved)} 张', f'图片ID：{", ".join(ids)}']
@@ -482,6 +483,31 @@ async def _send_loli_image_list(bot: Bot, ev: Event) -> None:
     image_map = await run_blocking(_loli_image_map)
     if not image_map:
         return await _send_loli_text(bot, '本地还没有萝莉图片，使用「上传萝莉图片」添加图片。')
+
+    # 官方机器人不支持合并转发，也不允许直接下发图片段：原样发 node 会整条丢失。
+    # 改为逐张走共享投递（素材库上传 + Markdown），超过张数上限的只列 ID 以免刷屏。
+    if _qq_bot_mode_enabled() and _is_official_qq_event(ev):
+        shown = 0
+        skipped = 0
+        overflow: list[str] = []
+        for hash_id, path in image_map.items():
+            if not Path(path).is_file():
+                skipped += 1
+                continue
+            if shown >= OFFICIAL_LIST_IMAGE_LIMIT:
+                overflow.append(hash_id)
+                continue
+            shown += 1
+            await _send_loli_result_image(bot, str(path), f'萝莉图片ID：{hash_id}', None, False, 'loli')
+        lines: list[str] = []
+        if skipped:
+            lines.append(f'（另有 {skipped} 张图片读取失败，已跳过）')
+        if overflow:
+            lines.append(f'图片较多，其余 {len(overflow)} 张只列 ID：{" ".join(overflow)}')
+        if lines:
+            await _send_loli_text(bot, '\n'.join(lines))
+        return
+
     nodes: list[Message | str] = []
     skipped = 0
     # 经合并转发承载列表以避免逐张刷屏；图片段必须走 _image_message_from_path，它在插件

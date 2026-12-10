@@ -56,6 +56,7 @@ from .shared import (
     daily_husband_sv,
     load_group_names,
     _daily_item_title,
+    _daily_pool_group,
     _pick_role_record,
     _record_from_dict,
     assign_husband_sv,
@@ -151,7 +152,13 @@ async def _ensure_daily_wife_record(
     mode: str = 'wife',
     specified_role: 'RoleCandidate | None' = None,
     conflict: list[str] | None = None,
-) -> WifeRecord | None:
+) -> tuple[WifeRecord | None, bool]:
+    """返回 ``(记录, 是否本次新建)``。
+
+    第二个返回值是「指定老婆」退费的依据：并发连点两次时，第二次会命中第一次刚写下的
+    记录并原样复用，调用方若只看记录名相等就判断「指定生效了」，会把两次扣费都留下，
+    而用户只得到一个老婆。
+    """
     bucket = _daily_bucket_name(mode)
     salt = mode if mode != 'wife' else ''
     key = _user_key(ev, user_id)
@@ -162,11 +169,11 @@ async def _ensure_daily_wife_record(
         if isinstance(current, dict):
             if _wife_state(current) != 'owned':
                 logger.debug(f'{LOG_PREFIX} 命中已离手的 {mode} 记录，拒绝复用')
-                return None
+                return None, False
             record = _record_from_dict(current)
             if record is not None:
                 logger.debug(f'{LOG_PREFIX} 命中已有的 {mode} 记录: {record.name}')
-                return record
+                return record, False
 
     chosen: WifeRecord | None = None
     if specified_role is not None:
@@ -180,17 +187,17 @@ async def _ensure_daily_wife_record(
         candidates, error = await _load_candidates(mode)
         if error or not candidates:
             logger.error(f'{LOG_PREFIX} 获取候选列表失败: {error or "候选列表为空"}')
-            return None
+            return None, False
         candidates = _filter_by_mode(candidates, mode)
         if not candidates:
             logger.warning(f'{LOG_PREFIX} 过滤后没有可用的 {mode} 角色')
-            return None
+            return None, False
         chosen = _pick_role_record(candidates, rng)
         if chosen is None:
             logger.warning(f'{LOG_PREFIX} 没有可用的 {mode} 角色图片')
-            return None
+            return None, False
     if chosen is None:
-        return None
+        return None, False
 
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
@@ -198,20 +205,16 @@ async def _ensure_daily_wife_record(
         if isinstance(existing, dict):
             if _wife_state(existing) != 'owned':
                 logger.debug(f'{LOG_PREFIX} 写入前发现已离手的 {mode} 记录，拒绝覆盖')
-                return None
+                return None, False
             existing_record = _record_from_dict(existing)
             if existing_record is not None:
                 logger.debug(f'{LOG_PREFIX} 写入前发现已有 {mode} 记录，直接复用: {existing_record.name}')
-                return existing_record
+                return existing_record, False
 
         # 互斥的最终复核必须在这里：调用方那次 _get_other_daily_wife_name 与本次写入
         # 之间隔着整轮候选加载（图库网络可达数秒），同组另一个池可能已经被并发写入。
         # 只查不写，命中就把名字交给调用方，由它回「你今天已经有X了」。
-        group: tuple[str, ...] = ()
-        if mode in DAILY_HUSBAND_KINDS:
-            group = DAILY_HUSBAND_KINDS
-        elif mode in DAILY_WIFE_KINDS:
-            group = DAILY_WIFE_KINDS
+        group = _daily_pool_group(mode)
         for sibling in group:
             if sibling == mode:
                 continue
@@ -223,12 +226,24 @@ async def _ensure_daily_wife_record(
                 logger.info(f'{LOG_PREFIX} 写入前复核命中同组已有记录 {sibling}:{sibling_name}，拒绝写入 {mode}')
                 if conflict is not None:
                     conflict.append(sibling_name)
-                return None
+                return None, False
+
+        # 补偿老婆（safe_wives）与被抢记录同属老婆组：它不占 wives 桶，却是用户当天
+        # 实实在在持有的第二个「今日老婆」来源。漏查这一处，被抢后再抽另一个游戏就能
+        # 一天持有两个老婆，且第一个还锁在 safe_wives 里离不掉。
+        if 'wife' in group:
+            safe_raw = context.get('safe_wives', {}).get(key)
+            if _has_active_wife(safe_raw):
+                safe_name = str(safe_raw.get('name') or '').strip()
+                logger.info(f'{LOG_PREFIX} 写入前复核命中补偿老婆 {safe_name}，拒绝写入 {mode}')
+                if conflict is not None and safe_name:
+                    conflict.append(f'{safe_name}（补偿）')
+                return None, False
 
         value = _record_to_dict(chosen, ev, key)
         await _save_daily_record(ev, bucket, key, value)
         logger.info(f'{LOG_PREFIX} 为用户 {key} 生成新的 {mode}: {chosen.name}')
-    return chosen
+    return chosen, True
 
 
 def _stamp_display_name(raw_record: RoleRecordValue, display_name: str) -> RoleRecordValue:
@@ -614,7 +629,9 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
             specify_charged = True
 
         conflict: list[str] = []
-        record = await _ensure_daily_wife_record(ev, mode=mode, specified_role=specified_role, conflict=conflict)
+        record, created = await _ensure_daily_wife_record(
+            ev, mode=mode, specified_role=specified_role, conflict=conflict
+        )
         if record is None:
             if specify_charged:
                 await _add_points(ev.user_id, ev.bot_id, _SPECIFY_COST)
@@ -628,12 +645,15 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
                     f'未找到“{specified_role.name}”可用的{title}图片。',
                 )
             return await _safe_send(bot, f'没有找到可用的{title}角色。')
-        if specify_charged and specified_role is not None and record.name != specified_role.name:
-            # 并发下另一次抽取先落了库，这里拿回的是那条记录：指定并未生效。费用必须退回，
-            # 否则用户花了积分，拿到的却是随机的（或别人抢先抽到并留下的）角色。
+        if specify_charged and not created:
+            # 锁内命中了已有记录（本次没有新建）：并发连点、或另一次抽取抢先落库。
+            # 只看名字相等不足以判断「指定生效」——两次都指定同一角色时名字当然相等，
+            # 而用户只为其中一次付费。费用必须退回，否则连点两次就白扣 200 分。
             await _add_points(ev.user_id, ev.bot_id, _SPECIFY_COST)
             specify_charged = False
-            await _safe_send(
+            # 必须就此返回：抢赢那次已经发过图与奖励文案，这里再发一遍会让用户看到
+            # 「已经抽过了」紧跟一张老婆图，误以为又抽到了一个新的。
+            return await _safe_send(
                 bot,
                 f'你今天的{title}已经抽过了，本次指定的 {_SPECIFY_COST} 积分已退回。',
             )
@@ -772,20 +792,43 @@ async def _send_assign_wife(bot: Bot, ev: Event, target: str = 'wife') -> None:
     assigned_record = _record_to_dict(record, ev, target_key)
     assigned_record['assigned_by'] = _user_key(ev)
     assigned_record['assigned_by_name'] = name_from_event(ev)
-    # safe_wives 是被抢后重抽的补偿桶，只有鸣潮老婆有这套机制；其它池子写进去也无从读取
-    deletes = [('safe_wives', target_key)] if target == 'wife' else []
+    # 主人分配同样受「一天一个」约束：只写本池的话，对方上午抽的异环老婆会原样留着，
+    # 一人两个老婆从此既离不掉（裸词离婚只认一个）也抽不了新的。故在同一把锁内把同组
+    # 其它池与补偿桶一并清掉，并把替换结果告诉操作者。
+    replaced: list[str] = []
+    deletes: list[tuple[str, str]] = []
     async with _daily_context_lock(ev):
+        context = await _load_daily_context(ev)
+        group = _daily_pool_group(target)
+        for sibling in group:
+            if sibling == target:
+                continue
+            raw = context.get(_daily_bucket_name(sibling), {}).get(target_key)
+            if _has_active_wife(raw):
+                replaced.append(_daily_item_title(sibling))
+                deletes.append((_daily_bucket_name(sibling), target_key))
+        # safe_wives 是被抢后重抽的补偿桶，只有老婆组有这套机制；分配任何老婆池都要
+        # 一并清掉，否则补偿记录会在互斥判定里一直占着「今天已经有老婆」的名额。
+        if 'wife' in group:
+            safe_raw = context.get('safe_wives', {}).get(target_key)
+            if _has_active_wife(safe_raw):
+                safe_name = str(safe_raw.get('name') or '').strip()
+                replaced.append(f'{safe_name}（补偿）' if safe_name else '补偿老婆')
+                deletes.append(('safe_wives', target_key))
         await _save_daily_records(ev, [(_daily_bucket_name(target), target_key, assigned_record)], deletes)
 
     logger.info(
         f'{LOG_PREFIX} 主人 {ev.user_id} 将{kind_title} {role.name} 分配给 {target_key}, '
-        f'ids={role.role_ids} image={image}'
+        f'ids={role.role_ids} image={image}, replaced={replaced}'
     )
+    text = f'已把今天的{kind_title}{role.name}分配给对方。'
+    if replaced:
+        text += f'\n（已替换掉对方原来的{"、".join(replaced)}）'
     await _send_role_image(
         bot,
         role,
         image,
-        f'已把今天的{kind_title}{role.name}分配给对方。',
+        text,
         target_key,
         ev.group_id is not None,
         kind=target,
@@ -823,16 +866,24 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
             ev.group_id is not None,
         )
 
+    # 锁内只读取「今天是否已娶过」的结论，头像下载与发送一律放到锁外：原本在临界区里
+    # 直接 await 发送，同群任何一条命令都要等这次头像下载 + 网络往返走完才能继续。
+    refusal: str | None = None
+    existing_record: WifeRecord | None = None
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         marry_bucket = context.setdefault('marry_members', {})
         current = marry_bucket.get(user_key)
         if isinstance(current, dict):
             if current.get('divorced'):
-                return await _safe_send(bot, '你今天已经和群友离婚了，明天再来吧~')
-            existing_record = _record_from_dict(current)
-            if existing_record is not None:
-                return await _show_member(existing_record)
+                refusal = '你今天已经和群友离婚了，明天再来吧~'
+            else:
+                existing_record = _record_from_dict(current)
+
+    if refusal is not None:
+        return await _safe_send(bot, refusal)
+    if existing_record is not None:
+        return await _show_member(existing_record)
 
     member = await _pick_group_member(ev, _event_rng(ev))
     if member is None:
@@ -844,6 +895,7 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
     )
     record = WifeRecord.from_member(member)
     record_dict = _record_to_dict(record, ev, ev.user_id)
+    reused_record: WifeRecord | None = None
     async with _daily_context_lock(ev):
         # 选人在锁外完成，期间同一用户可能已并发落库一条记录：此时以先落库的为准，
         # 否则后到的写入会把记录换掉，用户刚看到的头像与「今日群友」对不上。
@@ -851,8 +903,12 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
         latest = latest_context.setdefault('marry_members', {}).get(user_key)
         latest_record = _record_from_dict(latest) if isinstance(latest, dict) else None
         if latest_record is not None and not (isinstance(latest, dict) and latest.get('divorced')):
-            return await _show_member(latest_record)
-        await _save_daily_records(ev, [('marry_members', user_key, record_dict)])
+            reused_record = latest_record
+        else:
+            await _save_daily_records(ev, [('marry_members', user_key, record_dict)])
+
+    if reused_record is not None:
+        return await _show_member(reused_record)
 
     text = _build_member_text(member, 'marry') if bool(_cfg('DailyWifeSendText')) else None
     await _send_marry_member_result_image(
@@ -1010,6 +1066,44 @@ async def daily_wife_full(bot: Bot, ev: Event) -> None:
     # 抽取哪个作品由「本群设置 → 全服配置 DailyWifeDefaultGame」决定，
     # 可分别用「设置本群老婆」「设置默认老婆」切换
     await _send_default_daily_wife(bot, ev)
+
+
+@specify_wife_sv.on_prefix(
+    '今日鸣潮老婆',
+    block=True,
+    to_ai="""为当前用户指定今天的鸣潮老婆角色。
+    仅当用户明确指定了鸣潮角色名时调用；随机抽取请调用 daily_mingchao_wife_full。
+    Args:
+        text: 鸣潮角色名，例如“今汐”；需具备「今日老婆-指定老婆」服务权限（默认主人）。
+    """,
+    covers=['按角色名指定当前用户的今日鸣潮老婆（需指定老婆服务权限）'],
+    aliases=['今日老婆·指定鸣潮老婆'],
+)
+async def daily_mingchao_wife_prefix(bot: Bot, ev: Event) -> None:
+    # 与「今日老婆」同一池：显式写出游戏名只是让命令可读，不另开桶。
+    text = str(ev.text or '').strip()
+    if text == '列表':
+        return await _send_wife_list(bot, ev, mode='wife')
+    if text == '离婚':
+        from .divorce import divorce_wife
+
+        return await divorce_wife(bot, ev)
+    await _send_daily_wife(bot, ev, mode='wife', specified_name=text)
+
+
+@daily_wife_sv.on_fullmatch(
+    '今日鸣潮老婆',
+    block=True,
+    to_ai="""随机抽取当前用户今天的鸣潮老婆。
+    当用户说“今日鸣潮老婆”且没有指定角色名时调用。
+    Args:
+        text: 无需参数，留空。
+    """,
+    covers=['鸣潮角色每日随机抽取（与「今日老婆」同一个池）'],
+    aliases=['今日老婆·抽鸣潮老婆', '今日老婆·今日鸣潮老婆'],
+)
+async def daily_mingchao_wife_full(bot: Bot, ev: Event) -> None:
+    await _send_daily_wife(bot, ev, mode='wife', specified_name='')
 
 
 @specify_wife_sv.on_prefix(

@@ -443,6 +443,16 @@
     },
     {
       "file": "TodayWaifu/daily.py",
+      "function": "daily_mingchao_wife_prefix",
+      "decorator": "specify_wife_sv.on_prefix('今日鸣潮老婆', block=True, to_ai='为当前用户指定今天的鸣潮老婆角色。\\n    仅当用户明确指定了鸣潮角色名时调用；随机抽取请调用 daily_mingchao_wife_full。\\n    Args:\\n        text: 鸣潮角色名，例如“今汐”；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日鸣潮老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定鸣潮老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "daily_mingchao_wife_full",
+      "decorator": "daily_wife_sv.on_fullmatch('今日鸣潮老婆', block=True, to_ai='随机抽取当前用户今天的鸣潮老婆。\\n    当用户说“今日鸣潮老婆”且没有指定角色名时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['鸣潮角色每日随机抽取（与「今日老婆」同一个池）'], aliases=['今日老婆·抽鸣潮老婆', '今日老婆·今日鸣潮老婆'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
       "function": "daily_nte_wife_prefix",
       "decorator": "specify_wife_sv.on_prefix('今日异环老婆', block=True, to_ai='为当前用户指定今天的异环老婆角色。\\n    该功能需要先在控制台开启。仅当用户明确指定了异环角色名时调用；随机抽取请调用 daily_nte_wife_full。\\n    Args:\\n        text: 异环角色名；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日异环老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定异环老婆'])"
     },

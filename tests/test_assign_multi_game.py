@@ -157,10 +157,14 @@ class AssignTargetRoutingTests(unittest.TestCase):
 
 
 class AssignSourceTests(unittest.TestCase):
-    """源码级契约：分配必须按目标取池子，且只有鸣潮清理补偿桶。"""
+    """注册契约：分配指令必须全部挂在同一处理器上。
+
+    「按目标取池子」与「清掉同组其它池」改由 `test_daily_mutex_safe_wife.py` 跑真实
+    处理器验证：源码里出现 `_load_candidates(target)` 只能证明这行字还在，证明不了
+    参数在运行时真的是目标池。
+    """
 
     def setUp(self) -> None:
-        self.source = _read(DAILY_PATH)
         self.targets = _targets()
 
     def test_all_assign_words_registered_on_one_handler(self) -> None:
@@ -186,21 +190,6 @@ class AssignSourceTests(unittest.TestCase):
                 continue
             self.assertIn(f'分配{target.title}', husband_words)
             self.assertNotIn(f'分配{target.title}', words)
-
-    def test_candidates_are_loaded_by_target(self) -> None:
-        block = self.source[self.source.index('async def _send_assign_wife(') :]
-        block = block[: block.index('async def _send_assign_husband(')]
-        # 写死 'wife' 就会「分配终末地老婆」却去鸣潮池里找，最后报未找到
-        self.assertIn('_load_candidates(target)', block)
-        self.assertNotIn("_load_candidates('wife')", block)
-        self.assertIn('_filter_by_mode(candidates, target)', block)
-
-    def test_record_is_saved_into_target_bucket(self) -> None:
-        block = self.source[self.source.index('async def _send_assign_wife(') :]
-        block = block[: block.index('async def _send_assign_husband(')]
-        self.assertIn('_daily_bucket_name(target)', block)
-        # safe_wives 只有鸣潮老婆有「被抢补偿」机制，写进其它池子也无从读取
-        self.assertIn("if target == 'wife'", block)
 
 
 if __name__ == '__main__':

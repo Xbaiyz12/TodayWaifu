@@ -292,12 +292,25 @@ async def _try_send_official_qq_image(
         return False
     try:
         public_url, size = await _upload_image(bytes(image))
-        mention_user = user_id if _main_cfg_bool('DailyWifeAtUser', True) else None
-        markdown = _build_image_markdown(public_url, size, text, mention_user, is_group)
+    except Exception as exc:
+        # 只有「上传没成功」才值得降级：此时素材库里没有这张图，走普通发送还有机会送达。
+        logger.warning(f'{LOG_PREFIX} QQ 机器人素材上传失败，降级为普通图片: {exc}')
+        return False
+
+    # 上传成功之后，图片已经在素材库、Markdown 也已经解析出地址：这一条消息发不出去时
+    # 再走普通发送只会变成「重复发一张」——若实际是超时但平台已收下，用户会收到两张；
+    # 若真失败，官机链路同样不接受裸图片段，重发一次注定再失败且再等 60 秒。
+    # 因此这里改为退回纯文本：内容（角色名/文案）保住，图片放弃。
+    mention_user = user_id if _main_cfg_bool('DailyWifeAtUser', True) else None
+    markdown = _build_image_markdown(public_url, size, text, mention_user, is_group)
+    try:
         await bot.send(MessageSegment.markdown(markdown))
     except Exception as exc:
-        logger.warning(f'{LOG_PREFIX} QQ 机器人素材发送失败，降级为普通图片: {exc}')
-        return False
+        logger.warning(f'{LOG_PREFIX} QQ 机器人 Markdown 发送失败（图片已上传，不再重发）: {exc}')
+        try:
+            await bot.send(text or '图片发送失败，请稍后重试。')
+        except Exception as fallback_exc:
+            logger.warning(f'{LOG_PREFIX} QQ 机器人文本兜底也失败: {fallback_exc}')
     return True
 
 

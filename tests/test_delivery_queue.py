@@ -98,8 +98,10 @@ class BehavioralSlotTests(unittest.TestCase):
         wanted = [
             node
             for node in tree.body
-            if isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef))
-            and node.name in {'_ImageJob', '_enqueue_image_job'}
+            # _delivery_state / _delivery_queue 是同步函数，必须一并接受
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            # 队列与任务表现在挂在事件循环上（防热重载翻倍），入队函数依赖这两个取值器
+            and node.name in {'_ImageJob', '_delivery_state', '_delivery_queue', '_enqueue_image_job'}
         ]
         future = ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)
         module = ast.Module(body=[future, *wanted], type_ignores=[])
@@ -121,7 +123,7 @@ class BehavioralSlotTests(unittest.TestCase):
             'logger': __import__('logging').getLogger('test'),
             'LOG_PREFIX': '[测试]',
             'IMAGE_DELIVERY_QUEUE_MAX': self._QUEUE_MAX,
-            '_IMAGE_DELIVERY_QUEUE': asyncio.Queue(maxsize=self._QUEUE_MAX),
+            '_DELIVERY_STATE_ATTR': '_test_delivery_state',
             '_send_loli_text': fake_send,
             '_safe_send': fake_send,
             'start_image_delivery_workers': lambda: None,
@@ -154,7 +156,7 @@ class BehavioralSlotTests(unittest.TestCase):
         # 容量 512：前 512 次入队成功，其余转为只发文字的降级分支，全程不得阻塞。
         # 需要同时确认降级分支确实发出了文字，否则“不阻塞”可由丢弃任务来实现。
         self.assertEqual(accepted, self._QUEUE_MAX)
-        self.assertEqual(globals_dict['_IMAGE_DELIVERY_QUEUE'].qsize(), self._QUEUE_MAX)
+        self.assertEqual(globals_dict['_delivery_queue']().qsize(), self._QUEUE_MAX)
         self.assertEqual(
             len(globals_dict['sent']),
             self._BURST_SIZE - self._QUEUE_MAX,
@@ -220,7 +222,9 @@ class WorkerLifecycleTests(unittest.TestCase):
             )
         ]
         self.assertIn('except asyncio.CancelledError', worker)
-        self.assertIn('except (OSError, RuntimeError, TimeoutError, ValueError, TypeError)', worker)
+        # 白名单会漏掉 AttributeError / KeyError / JSONDecodeError：投递链路穿过下载、
+        # Pillow 与适配器，任何一层的新异常都会让长驻 worker 静默退出
+        self.assertIn('except Exception', worker)
         self.assertIn('task_done()', worker)
 
 

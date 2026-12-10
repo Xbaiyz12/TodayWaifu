@@ -216,7 +216,7 @@ class PgrFeatureSourceTests(unittest.TestCase):
         self.assertIn('_pick_role_record(candidates, random)', function)
         # 扣费后仍走原来的落库抽取路径，且抽取结果按 (记录, 原因) 解包。
         # 只匹配到调用左括号为止：跨参数换行的多行断言会被 ruff format 合并成一行而失效。
-        self.assertIn('record, error = await _ensure_daily_pgr_wife_record(', function)
+        self.assertIn('record, error, created = await _ensure_daily_pgr_wife_record(', function)
 
     def test_pgr_prefix_passes_specified_name(self) -> None:
         # 带参前缀命令把原文交给指定匹配：参数解析若在此处截断或改写，

@@ -1,3 +1,4 @@
+# AI生成
 """图片压缩与压缩缓存的行为契约，覆盖「原样返回」与「缓存不再编码」两条关键边界。
 
 本模块通过 importlib 独立加载 image_shrink.py，绕开对 gsuid_core 的依赖，使压缩逻辑
@@ -113,6 +114,19 @@ class ImageShrinkTests(unittest.TestCase):
         self.assertLessEqual(len(raw), LIMIT)
         # 恰好达标时不得触发重编码：边界误判会让所有小图都多做一次无效的解码与编码
         self.assertIs(shrink.shrink_image_bytes(raw, LIMIT), raw)
+
+    def test_oversized_pixels_are_returned_raw_before_decode(self) -> None:
+        # 解压炸弹防护：像素数超过上限时必须在 convert/thumbnail 之前退出，否则单张
+        # 解码可占数百 MB，并发两张就能把进程拖进 OOM。这里压低上限以覆盖该分支，
+        # 断言对象同一性——返回值必然是与输入同对象的原图，不会写入压缩缓存。
+        raw = _noise_image(2000)  # 4MP，字节数超过 LIMIT
+        self.assertGreater(len(raw), LIMIT)
+        original = shrink.MAX_DECODE_PIXELS
+        shrink.MAX_DECODE_PIXELS = 1000
+        try:
+            self.assertIs(shrink.shrink_image_bytes(raw, LIMIT), raw)
+        finally:
+            shrink.MAX_DECODE_PIXELS = original
 
 
 class ShrinkCacheTests(unittest.TestCase):

@@ -22,13 +22,20 @@ from .domain import WifeRecord
 from .models import DailyWifeRecord
 from .senders import _is_valid_image_ref
 from .payloads import WifeData, CardState, ContextKey, DailyContext, RoleRecordValue
-from .constants import LOG_PREFIX, DAILY_WIFE_KINDS, DAILY_HUSBAND_KINDS, ALL_DAILY_RECORD_KINDS, _daily_bucket_name
+from .constants import (
+    LOG_PREFIX,
+    DAILY_HUSBAND_KINDS,
+    ALL_DAILY_RECORD_KINDS,
+    DAILY_MUTEX_WIFE_KINDS,
+    _daily_bucket_name,
+)
 from .display_name import name_from_event
 from .invalidation import _invalidate_status_cache
 
 # 跨池互斥只在同性别分组内生效：一个人一天只能有一个老婆、一个老公，
-# 但老婆与老公分属两组，可以同时各持有一个。
-_DAILY_POOL_GROUPS: dict[str, tuple[str, ...]] = {kind: DAILY_WIFE_KINDS for kind in DAILY_WIFE_KINDS}
+# 但老婆与老公分属两组，可以同时各持有一个。老婆组用「互斥集」而非 DAILY_WIFE_KINDS：
+# 普通（动漫）老婆也算用户眼里的「今日老婆」，必须一起参与互斥。
+_DAILY_POOL_GROUPS: dict[str, tuple[str, ...]] = {kind: DAILY_MUTEX_WIFE_KINDS for kind in DAILY_MUTEX_WIFE_KINDS}
 _DAILY_POOL_GROUPS.update({kind: DAILY_HUSBAND_KINDS for kind in DAILY_HUSBAND_KINDS})
 
 
@@ -379,6 +386,16 @@ async def _get_other_daily_wife_name(ev: Event, requested_kind: str) -> str | No
         name = str(raw.get('name') or '').strip()
         if name:
             return name
+    # 补偿老婆另存于 safe_wives，不占任何池桶，但它同样是用户当天持有的「今日老婆」。
+    # 漏查这里，被抢后就能再抽另一个游戏的老婆，一天持有两个。
+    # requested_kind == 'wife' 时不查：那个池自己的补偿流程（复用/重抽）由每日抽取
+    # 主流程处理，此处返回名字会把它拦成「你今天已经有X了」。
+    if requested_kind != 'wife' and 'wife' in group:
+        safe_raw = context.get('safe_wives', {}).get(user_key)
+        if _has_active_wife(safe_raw):
+            name = str(safe_raw.get('name') or '').strip()
+            if name:
+                return name
     return None
 
 
@@ -516,6 +533,15 @@ async def _get_existing_daily_record(ev: Event, user_id: str | int, kind: str = 
     return None
 
 
+def _daily_pool_group(kind: str) -> tuple[str, ...]:
+    """该类型所属的互斥分组；不属于任何组时返回空。
+
+    抽出为函数是为了让「抽取写入前的复核」与「离婚/抢/送的持有池解析」共用同一份
+    分组口径：两处各写一遍条件，新增池子时必然漏改一处，表现为一边允许一边拒绝。
+    """
+    return _DAILY_POOL_GROUPS.get(kind, ())
+
+
 def _group_held_kind(context: DailyContext, user_key: str, kind: str) -> str | None:
     """返回用户在同一性别组内实际持有的那个池；不属于任何组或一个都没持有时返回 None。
 
@@ -529,6 +555,11 @@ def _group_held_kind(context: DailyContext, user_key: str, kind: str) -> str | N
     for other in group:
         if _has_active_wife(context.get(_daily_bucket_name(other), {}).get(user_key)):
             return other
+    # 补偿老婆不进池桶，但确实被用户持有：被抢后重抽的那一个记在 safe_wives 里，
+    # 它对应的仍是鸣潮老婆池（补偿机制只在该池存在）。离婚/抢/送都要把它算作「已有」，
+    # 否则被抢后抽另一个游戏就能一天两个老婆，且卡在 safe_wives 里的那个谁也离不掉。
+    if 'wife' in group and _has_active_wife(context.get('safe_wives', {}).get(user_key)):
+        return 'wife'
     return None
 
 
@@ -574,9 +605,17 @@ def _has_card(context: DailyContext, user_key: str, card_key: str) -> bool:
 
 
 async def _set_card(ev: Event, user_key: str, card_key: str, value: bool) -> None:
-    """在每日上下文锁内写入卡片状态，保证与其它每日修改原子落库。"""
+    """在每日上下文锁内写入卡片状态，只提交该用户这一行。
+
+    此前走 `_save_daily_context` 整上下文覆写：500 人的群一次「锁定老婆」要重写约 1500 行，
+    与「改一个布尔值」的成本完全不成比例，还把同群其它命令的写入挤在同一道 SQLite 单写者
+    闸门后面。cards 本身就是「一人一行」的结构，按行 upsert 即可。
+    """
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
-        state = _get_card_state(context, user_key)
+        # 复制一份再改：_get_card_state 返回的是上下文内的字典引用，就地修改会让未持锁的
+        # 读取方看到尚未落盘的状态。
+        state = dict(_get_card_state(context, user_key))
         state[card_key] = value
-        await _save_daily_context(ev, context)
+        # CardState 与 RoleRecordValue 都是 dict[str, 标量]，落库路径只按 JSON 序列化处理
+        await _save_daily_record(ev, 'cards', user_key, state)  # type: ignore[arg-type]

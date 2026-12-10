@@ -206,6 +206,22 @@ def _bind_fake_upload(namespace: dict[str, Any], url: str = 'qqbot-media://image
     return uploads
 
 
+def _failing_bot(bot_id: str, recorder: '_SentRecorder', failures: int = 1) -> SimpleNamespace:
+    """前 `failures` 次发送抛错，其后正常记录 —— 用于模拟 Markdown 被平台拒绝。"""
+    remaining = {'left': failures}
+
+    async def send(message: Any) -> None:
+        if remaining['left'] > 0:
+            remaining['left'] -= 1
+            raise RuntimeError('markdown rejected by platform')
+        await recorder.send(message)
+
+    return SimpleNamespace(
+        ev=SimpleNamespace(real_bot_id=bot_id, bot_id=bot_id),
+        send=send,
+    )
+
+
 class QqOfficialModeTests(unittest.IsolatedAsyncioTestCase):
     async def test_master_switch_off_returns_false(self) -> None:
         # 关闭总开关必须直接放弃本通路：返回 True 会让调用方以为已发送，
@@ -259,6 +275,36 @@ class QqOfficialModeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('qqbot-media://image/v1/token', markdown.data)
                 # 原图必须是上传的那一份，不能被提前压成 base64 或改写
                 self.assertEqual(uploads, [image])
+
+    async def test_markdown_failure_degrades_to_text_without_resending_image(self) -> None:
+        # 上传成功即代表这张图已经进了素材库：再走普通发送会让用户收到两张——
+        # 若实际是超时但平台已收下，就是重复；若真失败，官机链路同样不接受裸图片段。
+        namespace = _load_namespace()
+        recorder = _SentRecorder()
+        uploads = _bind_fake_upload(namespace)
+
+        sent = await namespace['_try_send_official_qq_image'](
+            _failing_bot('qqgroup:1', recorder), _png(), '你今天的老婆是今汐', 'OPENID_1', True
+        )
+
+        self.assertTrue(sent)
+        self.assertEqual(uploads, [_png()])
+        # 只允许一条纯文本兜底，且必须是文案本身
+        self.assertEqual(recorder.messages, ['你今天的老婆是今汐'])
+
+    async def test_double_failure_still_reports_sent(self) -> None:
+        # 两条都失败时仍返回 True：交回普通发送只会再失败一次并再等 60 秒，
+        # 而且会让调用方以为图片没发出去而重复构造一次上传。
+        namespace = _load_namespace()
+        recorder = _SentRecorder()
+        _bind_fake_upload(namespace)
+
+        sent = await namespace['_try_send_official_qq_image'](
+            _failing_bot('qqgroup:1', recorder, failures=2), _png(), '文案', 'OPENID_1', True
+        )
+
+        self.assertTrue(sent)
+        self.assertEqual(recorder.messages, [])
 
     async def test_private_chat_markdown_has_no_mention(self) -> None:
         # 私聊下发 @ 标签会被 QQ 原样显示成无意义文本，必须剥离。

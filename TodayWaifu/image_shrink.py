@@ -1,3 +1,4 @@
+# AI生成
 """图片体积压缩，以及压缩结果的磁盘缓存。
 
 零点高峰的 CPU 消耗集中在 Pillow 的解码与 WebP 编码：实测单张 8.9MB 立绘压到 2MB
@@ -47,6 +48,12 @@ _GUESS_ABOVE_PIXELS = 16_000_000
 # 标定用探针边长：1024 长边的一次编码约 50 毫秒，足以反映这张图的纹理与平色比例。
 # 探针比原图小，单位像素开销偏高，故反推出的边长天然偏保守——宁可少留几像素，不超时。
 _PROBE_SIDE = 1024
+
+# 解码前的像素上限（约 40MP；8K 一帧约 33MP，仍在范围内）。下载侧已按 16MP 拦截图库
+# 图片，这里兜住本地图与自定义上传图：超过后「解码 + 转 RGB/RGBA」可占数百 MB，
+# 并发 2 张即可压垮进程。此时原样返回、交由发送端处理，宁可单张发送失败，也不能在
+# 压缩线程里 OOM 拖垮整个机器人。
+MAX_DECODE_PIXELS = 40_000_000
 
 # 同时进行的压缩数量上限：至少为 1，最多占用一半 CPU 核，避免压缩把全部核占满而饿死 Core
 MAX_CONCURRENT_SHRINKS = max(1, (os.cpu_count() or 2) // 2)
@@ -134,6 +141,8 @@ def shrink_image_bytes(raw: bytes, limit: int) -> bytes:
     fmt = _output_format()
     try:
         with Image.open(io.BytesIO(raw)) as opened:
+            if opened.width * opened.height > MAX_DECODE_PIXELS:
+                return raw
             if bool(getattr(opened, 'is_animated', False)):
                 return raw
             working = _prepare(opened, fmt)
@@ -150,8 +159,9 @@ def shrink_image_bytes(raw: bytes, limit: int) -> bytes:
         side = _estimate_side(working, limit, fmt)
     else:
         side = max_side
-    # 估算偏保守时允许放大一次：压完还剩一半以上余量，说明这条边长给低了，按比例涨回去
+    # 估算偏保守时允许放大一次：压完还剩一半以上余量，说明这条边长给低了，按比例涨回去。
     can_grow = side < max_side
+    # 首轮只试最高画质：绝大多数图片在这一档就达标，逐档降质是收敛失败后才走的路。
     ladder = QUALITIES[:1]
     while True:
         candidate = _resized(working, side)
@@ -159,20 +169,31 @@ def shrink_image_bytes(raw: bytes, limit: int) -> bytes:
         for quality in ladder:
             data = _encode(candidate, fmt, quality)
             if len(data) <= limit:
-                if can_grow and len(data) * 2 < limit:
-                    can_grow = False
-                    bigger = min(max_side, int(side * math.sqrt(limit / len(data) * _SIZE_SAFETY)))
-                    if bigger > side:
-                        side = bigger
-                        continue
-                return data
-        if side <= MIN_SIDE:
-            return raw
-        ladder = QUALITIES
-        # 体积大致与像素数成正比：按最后一档（最低画质）的结果估算下一档边长，
-        # 至少缩小 20%，保证循环快速收敛
-        ratio = math.sqrt(limit / len(data) * _SIZE_SAFETY)
-        side = max(MIN_SIDE, int(side * min(ratio, 0.8)))
+                break
+        else:
+            # 本档全部超限：先降画质重试；已经在最小边长上仍压不进去，说明这张图压不动
+            # （噪点极密或尺寸畸形），原样返回交给发送端按通道上限处理。
+            if side <= MIN_SIDE:
+                return raw
+            ladder = QUALITIES
+            # 体积大致与像素数成正比：按最后一档（最低画质）的结果估算下一轮边长，
+            # 至少缩小 20%，保证循环快速收敛。data 为空只可能发生在编码异常，
+            # 此时按 0.8 保守收缩而不是除零。
+            ratio = math.sqrt(limit / len(data) * _SIZE_SAFETY) if data else 0.8
+            side = max(MIN_SIDE, int(side * min(ratio, 0.8)))
+            continue
+
+        # 达标。此前这里把 `continue` 写在了 for 循环内，放大后的边长会立刻被下面的
+        # 「至少缩小 20%」再乘 0.8，等于白放大一轮；把放大挪到达标分支的末尾、
+        # 重新进入 while，才是「按余量涨回去再编一次」的原意。
+        if can_grow and len(data) * 2 < limit:
+            can_grow = False
+            bigger = min(max_side, int(side * math.sqrt(limit / len(data) * _SIZE_SAFETY)))
+            if bigger > side:
+                side = bigger
+                ladder = QUALITIES[:1]
+                continue
+        return data
 
 
 def shrink_cache_path(cache_root: Path, raw: bytes, limit: int) -> Path:

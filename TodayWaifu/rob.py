@@ -659,6 +659,9 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
         return await _safe_send(bot, f'对方今天还没有{title}呢~')
 
     # 锁内二次确认状态：owned + 未被赠送锁死 + 抢方无老婆 + 次数确实用尽。
+    # 只把结论写成 `refusal`，发送留给锁外：_safe_send 要经过适配器与平台 SDK，耗时
+    # 不可控，持锁发送会把这几个网络往返摊到同群所有命令的等待时间上。
+    refusal: str | None = None
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         target_key = _user_key(ev, target_user_id)
@@ -674,29 +677,35 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
         attempt_key = _rob_attempt_key(kind, robber_id)
 
         if _wife_state(target_data) != 'owned':
-            return await _safe_send(bot, f'对方的{title}已经不在身边了，抢不到了哦~')
-        if _is_untouchable_wife(target_data):
-            return await _safe_send(bot, f'对方这个{title}是别人送的，抢不动哦~')
+            refusal = f'对方的{title}已经不在身边了，抢不到了哦~'
+        elif _is_untouchable_wife(target_data):
+            refusal = f'对方这个{title}是别人送的，抢不动哦~'
         # 与免费路径同源的锁定校验：漏掉它会在扣 10 分后才发现目标受保护。
-        if _has_card(context, target_key, 'locked'):
-            return await _safe_send(bot, f'对方的{title}已经锁定了，今天抢不动哦~')
-        # 同上：分组类型按整组查，否则持有另一个游戏的老公也能再抢一个。
-        held_own_kind = _group_held_kind(context, robber_id, kind)
-        if held_own_kind:
-            return await _safe_send(bot, f'你今天已经有{_daily_item_title(held_own_kind)}了，先离婚再抢吧~')
-        if _has_active_wife(context[bucket].get(robber_id)):
-            return await _safe_send(bot, f'你今天已经有{title}了，先离婚再抢吧~')
-        # 只有还没抢过时才提示走免费路径；抢过 1~2 次的才允许付费再抢。
-        # 兼容 wife 的 legacy 裸键（旧代码写入的是 user_id 而非 kind:user_id）。
-        used = int(attempts.get(attempt_key) or 0)
-        if used == 0 and kind == 'wife' and attempts.get(robber_id) is True:
-            used = 1
-        # 主人抢老婆不记次数，attempts 恒为空；放行主人走积分流程，否则「再抢」永远提示没抢过。
-        if used == 0 and not _is_master(ev):
-            normal_cmd = retry_words[0].replace('再抢', '抢')
-            return await _safe_send(bot, f'你今天还没抢过{title}呢，直接发【{normal_cmd} @对方】就行~')
-        if not _is_master(ev) and used >= _rob_daily_limit():
-            return await _safe_send(bot, f'今天已经抢过 {used} 次{title}啦，每天最多 {_rob_daily_limit()} 次~')
+        elif _has_card(context, target_key, 'locked'):
+            refusal = f'对方的{title}已经锁定了，今天抢不动哦~'
+        else:
+            # 同上：分组类型按整组查，否则持有另一个游戏的老公也能再抢一个。
+            held_own_kind = _group_held_kind(context, robber_id, kind)
+            if held_own_kind:
+                refusal = f'你今天已经有{_daily_item_title(held_own_kind)}了，先离婚再抢吧~'
+            elif _has_active_wife(context[bucket].get(robber_id)):
+                refusal = f'你今天已经有{title}了，先离婚再抢吧~'
+
+        if refusal is None:
+            # 只有还没抢过时才提示走免费路径；抢过 1~2 次的才允许付费再抢。
+            # 兼容 wife 的 legacy 裸键（旧代码写入的是 user_id 而非 kind:user_id）。
+            used = int(attempts.get(attempt_key) or 0)
+            if used == 0 and kind == 'wife' and attempts.get(robber_id) is True:
+                used = 1
+            # 主人抢老婆不记次数，attempts 恒为空；放行主人走积分流程，否则「再抢」永远提示没抢过。
+            if used == 0 and not _is_master(ev):
+                normal_cmd = retry_words[0].replace('再抢', '抢')
+                refusal = f'你今天还没抢过{title}呢，直接发【{normal_cmd} @对方】就行~'
+            elif not _is_master(ev) and used >= _rob_daily_limit():
+                refusal = f'今天已经抢过 {used} 次{title}啦，每天最多 {_rob_daily_limit()} 次~'
+
+    if refusal is not None:
+        return await _safe_send(bot, refusal)
 
     try:
         balance = await _get_balance(ev.user_id, ev.bot_id)
@@ -833,15 +842,20 @@ async def _send_lock_wife(bot: Bot, ev: Event) -> None:
     扣费后若状态已被并发改写（老婆被抢/离婚/重复锁定），立即退回积分。
     """
     user_key = _user_key(ev)
+    # 锁内只判定、不发送：一次 _safe_send 要走适配器与平台 SDK，持锁发送会把这段
+    # 网络耗时摊到同群所有命令上。
+    refusal: str | None = None
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         current = context[_daily_bucket_name('wife')].get(user_key)
 
         if _wife_state(current) != 'owned':
-            return await _safe_send(bot, '你今天还没有老婆，先抽一个再锁定吧～')
+            refusal = '你今天还没有老婆，先抽一个再锁定吧～'
+        elif _has_card(context, user_key, 'locked'):
+            refusal = '你今天已经锁定老婆了，无需重复锁定。'
 
-        if _has_card(context, user_key, 'locked'):
-            return await _safe_send(bot, '你今天已经锁定老婆了，无需重复锁定。')
+    if refusal is not None:
+        return await _safe_send(bot, refusal)
 
     try:
         balance = await _get_balance(ev.user_id, ev.bot_id)

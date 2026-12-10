@@ -62,6 +62,54 @@ def _literal_constant(path: Path, name: str) -> object:
     raise AssertionError(f'{path.name} 里没有字面量常量 {name}')
 
 
+def _config_entries() -> list[tuple[str, str, str, str]]:
+    """取出每个配置键的 (键名, 配置类名, 显示名, 说明)。
+
+    与 `_defined_keys` 只收键名不同，这里保留配置类型与文案：反向守卫既要判断
+    「这个开关有没有人读」，也要判断「这个开关的类型和说明是否还在被人维护」。
+    """
+    tree = ast.parse((ROOT / 'config_default.py').read_text(encoding='utf-8-sig'))
+    entries: list[tuple[str, str, str, str]] = []
+    for node in tree.body:
+        if not isinstance(node, ast.AnnAssign) or not isinstance(node.value, ast.Dict):
+            continue
+        if not isinstance(node.target, ast.Name) or 'CONFIG_DEFAULT' not in node.target.id:
+            continue
+        for key_node, value_node in zip(node.value.keys, node.value.values):
+            if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str):
+                continue
+            if not isinstance(value_node, ast.Call):
+                continue
+            func = value_node.func
+            class_name = func.id if isinstance(func, ast.Name) else ''
+            args = value_node.args
+            name = args[0].value if args and isinstance(args[0], ast.Constant) else ''
+            desc = args[1].value if len(args) > 1 and isinstance(args[1], ast.Constant) else ''
+            entries.append((key_node.value, class_name, str(name), str(desc)))
+    if not entries:
+        raise AssertionError('config_default.py 里没有解析到任何配置项')
+    return entries
+
+
+def _is_divider(key: str) -> bool:
+    # 分隔符只在控制台里画分区标题，代码不读它的值，因此不参与「必须被引用」的反向校验
+    return key.startswith('_Divider')
+
+
+def _package_string_literals() -> set[str]:
+    """收集整包所有字符串字面量，用于反向校验配置键是否真的被读过。
+
+    按字面量集合成员判断而非子串匹配：`DailyWifeRob` 是 `DailyWifeRobEnabled` 的
+    前缀，子串匹配会把「只剩前缀残留」的死键误判为仍在使用。
+    """
+    literals: set[str] = set()
+    for path in sorted(PACKAGE.glob('*.py')):
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                literals.add(node.value)
+    return literals
+
+
 def _defined_keys() -> set[str]:
     # 取不到 CONFIG_DEFAULT 时直接失败而不返回空集：空集会让「无死引用」的断言恒真，
     # 守卫在重构后静默失去判别力
@@ -185,6 +233,56 @@ class ConfigReferenceTests(unittest.TestCase):
                     if key and key not in defined:
                         offenders.append(f'kind_metadata.py:{node.lineno} {keyword.arg} -> {key}')
         self.assertEqual(offenders, [], 'DailyKindMetadata 引用了未定义的配置键')
+
+    def test_every_defined_key_is_referenced(self) -> None:
+        """反向校验：配置里声明了、代码里却没人读的键同样是缺陷。
+
+        上一条只验证「代码读的键都存在」，方向是单向的：新增一个配置项后忘了接线，
+        或重构时删掉了读取处而留下配置项，都会让用户在控制台里改一个毫无作用的开关，
+        而所有既有断言仍然全绿。这类静默失效比死引用更难发现 —— 死引用至少会打
+        warning，无用配置连日志都没有。
+        """
+        literals = _package_string_literals()
+        orphans = [key for key, *_ in _config_entries() if not _is_divider(key) and key not in literals]
+        self.assertEqual(orphans, [], '这些配置键已声明但没有任何代码读取（改它不会有任何效果）')
+
+    def test_divider_keys_are_never_read(self) -> None:
+        """分隔符只是控制台的分区标题，被读取器取值必然是把标题误当成配置。"""
+        dividers = {key for key, *_ in _config_entries() if _is_divider(key)}
+        self.assertTrue(dividers, '没有解析到任何分隔符键，说明解析方式已失效')
+        # 分隔符键名会出现在 config_default.py 自身的字典键里，因此按「读取器实参」判断，
+        # 不能按字面量是否存在判断
+        offenders: list[str] = []
+        for path in sorted(PACKAGE.glob('*.py')):
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+                    continue
+                if node.func.id not in READERS or not node.args:
+                    continue
+                first = node.args[0]
+                if isinstance(first, ast.Constant) and first.value in dividers:
+                    offenders.append(f'{path.name}:{node.lineno} -> {first.value}')
+        self.assertEqual(offenders, [], '分隔符键被当成配置读取了')
+
+    def test_config_metadata_is_maintained(self) -> None:
+        """配置项的名称与说明不得为空，且 `*Enabled` 必须是开关。
+
+        `*Enabled` 统一由 `_cfg_bool` 读取，退化成字符串配置后 `_cfg_bool` 会落兜底
+        分支恒返回默认值，开关彻底失效。名称/说明为空则是「改完配置不知道是干什么的」，
+        同样在控制台里不可用。
+        """
+        empty: list[str] = []
+        wrong_type: list[str] = []
+        for key, class_name, name, desc in _config_entries():
+            if _is_divider(key):
+                continue
+            if not name.strip() or not desc.strip():
+                empty.append(key)
+            if key.endswith('Enabled') and class_name != 'GsBoolConfig':
+                wrong_type.append(f'{key} -> {class_name}')
+        self.assertEqual(empty, [], '这些配置项缺少名称或说明')
+        self.assertEqual(wrong_type, [], 'Enabled 结尾的配置项必须是 GsBoolConfig')
 
 
 class DailyContextBucketTests(unittest.TestCase):
