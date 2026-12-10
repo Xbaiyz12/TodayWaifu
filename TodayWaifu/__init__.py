@@ -41,5 +41,6 @@ from . import review  # 上传审核队列与审核指令
 from . import master_whitelist_cmd  # 主人权限白名单指令
 from . import status  # core状态统计
 from . import points  # 积分（插件自建存储）
+from . import my_points  # 「我的积分」查询指令（依赖 points 与 shared 已就绪）
 from . import favor  # 好感度（插件自建存储）
 from . import economy_models  # 积分与好感度表

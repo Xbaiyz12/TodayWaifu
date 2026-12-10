@@ -762,6 +762,11 @@
       "decorator": "master_whitelist_view_sv.on_fullmatch(LIST_COMMANDS, block=True)"
     },
     {
+      "file": "TodayWaifu/my_points.py",
+      "function": "my_points",
+      "decorator": "points_view_sv.on_fullmatch(('我的积分', '查积分', '查询积分', '我的分数'), block=True, to_ai='查询自己的积分余额（跨群共用；只在群聊可用，不支持查询他人）。\\n    当用户询问“我有多少积分”“查一下我的积分”“还剩多少分”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询自己的积分余额（群聊内可用，不支持查他人）'], aliases=['今日老婆·我的积分', '今日老婆·积分'])"
+    },
+    {
       "file": "TodayWaifu/pgr.py",
       "function": "daily_pgr_wife_prefix",
       "decorator": "specify_wife_sv.on_prefix(('今日战双老婆', 'jrzslp'), block=True, to_ai='为当前用户指定今天的战双老婆角色。\\n    仅当用户明确指定了战双角色名时调用；随机抽取请调用 daily_pgr_wife。\\n    Args:\\n        text: 战双角色名，例如“露西亚”；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日战双老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定战双老婆'])"

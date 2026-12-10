@@ -297,6 +297,9 @@ daily_endfield_wife_sv = SV('今日老婆-终末地老婆', priority=10)
 daily_silver_wife_sv = SV('今日老婆-白银之城老婆', priority=10)
 pgr_wife_sv = SV('今日老婆-战双老婆', priority=10)
 daily_normal_wife_sv = SV('今日老婆-普通老婆', priority=10)
+# 积分查询：只查自己、只在群里用。不挂 pm——core 对权限不足是静默跳过，
+# 用户发出去只会看到「机器人没反应」，而不是「你没权限」。
+points_view_sv = SV('今日老婆-积分查询', priority=3)
 
 
 __all__ = [
@@ -528,6 +531,7 @@ __all__ = [
     'image_upload_sv',
     'loli_manage_sv',
     'loli_sv',
+    'points_view_sv',
     'shota_sv',
     'marry_member_sv',
     'pgr_wife_sv',
