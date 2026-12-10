@@ -65,6 +65,7 @@ class DivorceScanGroupTests(unittest.IsolatedAsyncioTestCase):
             'logger': Mock(),
             'Bot': object,
             'Event': object,
+            'DailyContext': dict,
             'time': SimpleNamespace(time=lambda: 123),
             '_user_key': lambda ev: ev.user_id,
             '_safe_send': self.messages,
@@ -82,6 +83,15 @@ class DivorceScanGroupTests(unittest.IsolatedAsyncioTestCase):
             '_daily_context_lock': lambda ev: asyncio.Lock(),
         }
         namespace['_wife_state'] = _extract(STORE_PATH, '_wife_state', {})
+        namespace['_has_active_wife'] = _extract(STORE_PATH, '_has_active_wife', namespace)
+        # 池查找的实现在 daily_store（「抢/送老公」共用同一份），divorce 的
+        # `_find_owned_daily_kind` 只是转调；这里两处都抽出来，保证测的是真实链路。
+        namespace['_DAILY_POOL_GROUPS'] = {
+            **{kind: WIFE_KINDS for kind in WIFE_KINDS},
+            **{kind: HUSBAND_KINDS for kind in HUSBAND_KINDS},
+        }
+        namespace['_group_held_kind'] = _extract(STORE_PATH, '_group_held_kind', namespace)
+        namespace['_find_held_daily_kind'] = _extract(STORE_PATH, '_find_held_daily_kind', namespace)
         namespace['_sibling_divorce_kinds'] = _extract(DIVORCE_PATH, '_sibling_divorce_kinds', namespace)
         namespace['_find_owned_daily_kind'] = _extract(DIVORCE_PATH, '_find_owned_daily_kind', namespace)
         self.namespace = namespace

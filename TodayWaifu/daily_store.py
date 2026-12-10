@@ -516,6 +516,27 @@ async def _get_existing_daily_record(ev: Event, user_id: str | int, kind: str = 
     return None
 
 
+def _group_held_kind(context: DailyContext, user_key: str, kind: str) -> str | None:
+    """返回用户在同一性别组内实际持有的那个池；不属于任何组或一个都没持有时返回 None。
+
+    「离婚」「抢/送老公」这些不带游戏名的命令都需要它：用户不该为了操作自己（或对方）
+    当天已经持有的那个角色，先猜出记录落在哪个游戏池。组内互斥（一人一天最多一个）
+    保证最多只有一个池命中，因此不存在选错的余地。
+    """
+    group = _DAILY_POOL_GROUPS.get(kind)
+    if not group:
+        return None
+    for other in group:
+        if _has_active_wife(context.get(_daily_bucket_name(other), {}).get(user_key)):
+            return other
+    return None
+
+
+def _find_held_daily_kind(context: DailyContext, user_key: str, kind: str) -> str:
+    """组内实际持有的池；没有则原样返回 `kind`，供调用方继续走「今天还没有」的提示。"""
+    return _group_held_kind(context, user_key, kind) or kind
+
+
 async def _get_existing_daily_wife_record(ev: Event, user_id: str | int) -> WifeRecord | None:
     """读取用户当日在默认老婆池中的记录，语义等价于以 'wife' 模式调用通用读取。"""
     return await _get_existing_daily_record(ev, user_id, 'wife')

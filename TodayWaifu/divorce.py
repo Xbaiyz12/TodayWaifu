@@ -27,6 +27,7 @@ from .shared import (
     _daily_context_lock,
     _load_daily_context,
     _save_daily_records,
+    _find_held_daily_kind,
 )
 from .constants import DAILY_WIFE_KINDS, DAILY_FAVOR_KINDS, _cfg_int
 
@@ -134,16 +135,11 @@ def _find_owned_daily_kind(context: dict, user_key: str, kind: str) -> str:
     裸词「离婚」必须能离掉当天任意一个老婆：老婆组内互斥、一天最多一个，所以按组
     查找不会离错人。不这样做的话，管理员同一天改过本群默认游戏，用户就离不掉自己
     上午抽到的那个老婆，只能去猜该敲哪个游戏名的写法。
+
+    判定逻辑放在 `daily_store`，与「抢/送老公」共用同一份口径：三处命令都需要
+    「按用户实际持有的池解析」，各自实现一份迟早会在互斥规则上分叉。
     """
-    for other in _sibling_divorce_kinds(kind) or (kind,):
-        raw = context.get(_daily_bucket_name(other), {}).get(user_key)
-        if not isinstance(raw, dict):
-            continue
-        if not str(raw.get('name') or '').strip():
-            continue
-        if _wife_state(raw) == 'owned':
-            return other
-    return kind
+    return _find_held_daily_kind(context, user_key, kind)
 
 
 async def _send_divorce(bot: Bot, ev: Event, kind: str, scan_group: bool = False) -> None:
@@ -267,21 +263,22 @@ async def divorce_wife(bot: Bot, ev: Event) -> None:
     block=True,
     to_ai="""结束当前用户今天的老公婚姻关系。
     当用户说“跟老公离婚”“老公离婚”“离婚老公”时调用。
-    不带游戏名的写法跟随本群默认游戏；离掉别家老公要用“鸣潮老公离婚”这类带游戏名的写法。
+    不带游戏名的写法会离掉当天实际持有的那个老公（不分游戏）；要指定游戏用“异环老公离婚”这类写法。
 
     Args:
         text: 无需参数，留空即可
     """,
-    covers=['结束今日老公婚姻关系（裸词跟随本群默认游戏）'],
+    covers=['结束今日老公婚姻关系（裸词离掉当天实际持有的老公）'],
     aliases=['今日老婆·和老公离婚', '今日老婆·老公离婚'],
 )
 async def divorce_husband(bot: Bot, ev: Event) -> None:
-    # 裸词「老公离婚」与「今日老公」共用同一份默认游戏设置：群里抽到的是终末地老公，
-    # 就该能用同一句「老公离婚」离掉，否则用户得先猜该敲哪个游戏名的写法。
-    # 函数内导入：daily 也在函数内反向引用本模块，模块级互相导入会成环。
+    # 裸词「老公离婚」与「抢老公」「送老公」同一口径：离掉当天实际持有的那一个老公。
+    # 组内互斥（一人一天最多一个老公）保证不会离错；只按本群默认游戏查的话，
+    # 管理员当天改过默认游戏，用户就离不掉上午抽到的那个，还得猜该敲哪个游戏名。
+    # 显式写法（「异环老公离婚」）仍只认自己那个池。
     from .daily import husband_target_for_event
 
-    await _send_divorce(bot, ev, husband_target_for_event(ev, str(getattr(ev, 'command', '') or '')))
+    await _send_divorce(bot, ev, husband_target_for_event(ev, str(getattr(ev, 'command', '') or '')), scan_group=True)
 
 
 @divorce_sv.on_fullmatch(

@@ -79,7 +79,7 @@ class DailyKindMetadataTests(unittest.TestCase):
         self.assertEqual(kinds.daily_kind_metadata('normal').text_template_key, 'DailyWifeNormalTextTemplate')
         self.assertEqual(
             kinds.daily_kind_metadata('husband').gift_success_default,
-            '你把今天的老公{name}送给了对方！',
+            '你把今天的鸣潮老公{name}送给了对方！',
         )
 
     def test_every_game_has_an_isolated_husband_kind(self) -> None:
@@ -95,12 +95,16 @@ class DailyKindMetadataTests(unittest.TestCase):
         self.assertEqual(len(buckets), len(kinds.DAILY_HUSBAND_KINDS))
         templates = {kinds.daily_kind_metadata(kind).text_template_key for kind in kinds.DAILY_HUSBAND_KINDS}
         self.assertEqual(len(templates), len(kinds.DAILY_HUSBAND_KINDS))
-        # 非鸣潮的老公没有角色 ID 对照表，不能登记抢/送配置键
+        # 五个老公池共用同一组抢/送配置：玩家开的是「抢老公」这件事，不是某个作品；
+        # 而每池的默认文案必须带上自己的游戏名，否则抢到异环老公会提示「抢到了老公」。
+        rob_keys = {kinds.daily_kind_metadata(kind).rob_enabled_key for kind in kinds.DAILY_HUSBAND_KINDS}
+        gift_keys = {kinds.daily_kind_metadata(kind).gift_enabled_key for kind in kinds.DAILY_HUSBAND_KINDS}
+        self.assertEqual(rob_keys, {'DailyHusbandRobEnabled'})
+        self.assertEqual(gift_keys, {'DailyHusbandGiftEnabled'})
         for kind in kinds.DAILY_HUSBAND_KINDS:
-            if kind == 'husband':
-                continue
-            self.assertEqual(kinds.daily_kind_metadata(kind).rob_enabled_key, '')
-            self.assertEqual(kinds.daily_kind_metadata(kind).gift_enabled_key, '')
+            metadata = kinds.daily_kind_metadata(kind)
+            self.assertIn(metadata.title, metadata.rob_success_default, kind)
+            self.assertIn(metadata.title, metadata.gift_success_default, kind)
 
     def test_husband_game_labels_round_trip(self) -> None:
         kinds = _load_module()

@@ -184,8 +184,13 @@ class InteractionSourceTests(unittest.TestCase):
     def test_rob_rejects_when_robber_already_has_active_item(self) -> None:
         # 已有占用对象时抢必须被拒绝，否则同一用户会同时持有两条当日记录，
         # 离婚只能解除其一，另一条将无法通过命令清理。
+        # 判定要按整组查（`_group_held_kind`）：只看当前池时，持有异环老公的人
+        # 还能再抢一个鸣潮老公，跨池互斥形同虚设。
         rob_source = (ROOT / 'TodayWaifu' / 'rob.py').read_text(encoding='utf-8')
-        self.assertIn('robber_data = context[bucket].get(robber_id)', rob_source)
+        self.assertIn('held_own_kind = _group_held_kind(context, robber_id, kind)', rob_source)
+        self.assertIn("f'你今天已经有{_daily_item_title(held_own_kind)}了，先离婚再抢吧~'", rob_source)
+        # 萝莉/正太不属于任何分组，仍靠单桶判定兜底
+        self.assertIn('elif _has_active_wife(context[bucket].get(robber_id)):', rob_source)
         self.assertIn("f'你今天已经有{title}了，先离婚再抢吧~'", rob_source)
 
 

@@ -336,15 +336,15 @@
       },
       {
         "key": "DailyWifeRobSuccessTemplate",
-        "expr": "GsStrConfig('抢老婆成功文案', '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 被抢用户 ID', '抢老婆成功！你把对方今天的老婆{name}抢过来了！')"
+        "expr": "GsStrConfig('抢老婆成功文案', '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 被抢用户 ID，{title} 条目名（老婆/鸣潮老公/异环老公……）', '抢老婆成功！你把对方今天的{title}{name}抢过来了！')"
       },
       {
         "key": "DailyHusbandRobEnabled",
-        "expr": "GsBoolConfig('启用抢老公', '开启后可以使用“抢老公 @对方”抢对方当天老公；当前仅对鸣潮老公生效，异环/战双/终末地/白银之城的老公不支持抢夺', True)"
+        "expr": "GsBoolConfig('启用抢老公', '开启后可以使用“抢老公 @对方”抢对方当天老公；鸣潮/异环/战双/终末地/白银之城通用，抢的是对方当前实际持有的那一个（一人一天只有一个老公）', True)"
       },
       {
         "key": "DailyHusbandRobSuccessTemplate",
-        "expr": "GsStrConfig('抢老公成功文案', '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 被抢用户 ID', '抢老公成功！你把对方今天的老公{name}抢过来了！')"
+        "expr": "GsStrConfig('抢老公成功文案', '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 被抢用户 ID，{title} 条目名（鸣潮老公/异环老公……）', '抢老公成功！你把对方今天的{title}{name}抢过来了！')"
       },
       {
         "key": "DailyLoliRobEnabled",
@@ -380,15 +380,15 @@
       },
       {
         "key": "DailyWifeGiftSuccessTemplate",
-        "expr": "GsStrConfig('送老婆成功文案', '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 接收用户 ID', '你把今天的老婆{name}送给了对方！')"
+        "expr": "GsStrConfig('送老婆成功文案', '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 接收用户 ID，{title} 条目名（老婆/鸣潮老公/异环老公……）', '你把今天的{title}{name}送给了对方！')"
       },
       {
         "key": "DailyHusbandGiftEnabled",
-        "expr": "GsBoolConfig('启用送老公', '开启后可以使用“送老公 @对方”，对方发送“接受老公赠送”后完成赠送；当前仅对鸣潮老公生效，其它游戏的老公不支持赠送', True)"
+        "expr": "GsBoolConfig('启用送老公', '开启后可以使用“送老公 @对方”，对方发送“接受老公赠送”后完成赠送；鸣潮/异环/战双/终末地/白银之城通用，送的是你当前实际持有的那一个', True)"
       },
       {
         "key": "DailyHusbandGiftSuccessTemplate",
-        "expr": "GsStrConfig('送老公成功文案', '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 接收用户 ID', '你把今天的老公{name}送给了对方！')"
+        "expr": "GsStrConfig('送老公成功文案', '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 接收用户 ID，{title} 条目名（鸣潮老公/异环老公……）', '你把今天的{title}{name}送给了对方！')"
       },
       {
         "key": "DailyLoliGiftEnabled",
@@ -564,7 +564,7 @@
     {
       "file": "TodayWaifu/divorce.py",
       "function": "divorce_husband",
-      "decorator": "divorce_sv.on_fullmatch(HUSBAND_DIVORCE_COMMANDS, block=True, to_ai='结束当前用户今天的老公婚姻关系。\\n    当用户说“跟老公离婚”“老公离婚”“离婚老公”时调用。\\n    不带游戏名的写法跟随本群默认游戏；离掉别家老公要用“鸣潮老公离婚”这类带游戏名的写法。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['结束今日老公婚姻关系（裸词跟随本群默认游戏）'], aliases=['今日老婆·和老公离婚', '今日老婆·老公离婚'])"
+      "decorator": "divorce_sv.on_fullmatch(HUSBAND_DIVORCE_COMMANDS, block=True, to_ai='结束当前用户今天的老公婚姻关系。\\n    当用户说“跟老公离婚”“老公离婚”“离婚老公”时调用。\\n    不带游戏名的写法会离掉当天实际持有的那个老公（不分游戏）；要指定游戏用“异环老公离婚”这类写法。\\n\\n    Args:\\n        text: 无需参数，留空即可\\n    ', covers=['结束今日老公婚姻关系（裸词离掉当天实际持有的老公）'], aliases=['今日老婆·和老公离婚', '今日老婆·老公离婚'])"
     },
     {
       "file": "TodayWaifu/divorce.py",

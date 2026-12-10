@@ -21,6 +21,7 @@ from .favor import (
 from .points import _add_points, _get_balance, _spend_points
 from .shared import (
     LOG_PREFIX,
+    DAILY_HUSBAND_KINDS,
     Bot,
     Event,
     WifeRecord,
@@ -38,6 +39,7 @@ from .shared import (
     _record_to_dict,
     name_from_event,
     _cfg_probability,
+    _group_held_kind,
     _has_active_wife,
     _daily_item_title,
     _record_from_dict,
@@ -54,12 +56,22 @@ from .shared import (
     _get_existing_daily_record,
 )
 from .payloads import RoleRecordValue
-from .constants import _cfg_int
+from .constants import DAILY_FAVOR_KINDS, _cfg_int, _daily_pool_label
 
 
 def _rob_enabled(kind: str) -> bool:
     # 开关键由元数据提供：各条目可独立关闭，缺省为开启
     return _cfg_bool(_daily_kind_metadata(kind).rob_enabled_key, True)
+
+
+def _rob_available(kind: str) -> bool:
+    """抢夺是否可用：老公组还要额外看「今日老公」总开关。
+
+    五个游戏池共用同一个开关——玩家开的是「抢老公」这件事，不是某个作品的男角色。
+    """
+    if kind in DAILY_HUSBAND_KINDS and not _husband_available():
+        return False
+    return _rob_enabled(kind)
 
 
 # 配置缺失或非法时的兜底成功率，与 config_default 的缺省值保持一致（50%）。
@@ -90,18 +102,23 @@ def _is_rob_protected(user_id: str) -> bool:
 
 
 def _build_rob_success_text(role: RoleCandidate, target_user_id: str, kind: str) -> str:
-    # 模板变量由元数据约定：{name} 角色名、{role_id} 标识、{target} 被抢用户 ID
+    # 模板变量由元数据约定：{name} 角色名、{role_id} 标识、{target} 被抢用户 ID、
+    # {title} 展示名（老公组会带游戏名，例如「异环老公」）。
     template = _rob_success_template(kind)
     return template.format(
         name=role.name,
         role_id='/'.join(role.role_ids),
         target=target_user_id,
+        title=_daily_item_title(kind),
     )
 
 
 def _rob_attempt_key(kind: str, user_id: str) -> str:
-    # wife 沿用裸用户 ID：历史记录里已存在该键，改名会让升级当天的次数限制失效
-    return user_id if kind == 'wife' else f'{kind}:{user_id}'
+    # wife 沿用裸用户 ID：历史记录里已存在该键，改名会让升级当天的次数限制失效。
+    # 老公组按组计数：每天 3 次「抢老公」的额度属于这件事本身，不按游戏各给一份，
+    # 否则换着池子抢就能绕过上限。
+    group = 'husband' if kind in DAILY_HUSBAND_KINDS else kind
+    return user_id if group == 'wife' else f'{group}:{user_id}'
 
 
 async def _send_rob_result_image(
@@ -185,11 +202,11 @@ async def _send_rob_daily(
 
 
 async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: bool = False) -> bool:
-    title = _daily_item_title(kind)
+    # 老公按游戏分池，但玩家只有「抢老公」一句命令：解析出对方实际持有的池之前，
+    # 一律称「老公」，避免先报一个错误的游戏名。
+    title = _daily_pool_label(kind)
     # 老公的夺取能力跟随「今日老公」功能开关：该功能未启用时不存在可抢的目标
-    if kind == 'husband' and not _husband_available():
-        return False
-    if not _rob_enabled(kind):
+    if not _rob_available(kind):
         return False
     logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 在群 {ev.group_id or "direct"} 发起抢{title}')
 
@@ -214,6 +231,15 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
         await _safe_send(bot, f'自己抢自己的{title}也太奇怪了吧！')
         return False
 
+    # 老公组：真正要抢的是「对方今天持有的那一个」池。组内互斥保证最多一个，
+    # 所以扫描不会抢错；不扫描的话，固定按鸣潮池查会在对方抽到异环老公时误报「没有」。
+    # 这里只是锁外预读，锁内会基于最新快照重做。
+    if kind in DAILY_HUSBAND_KINDS:
+        held_kind = _group_held_kind(await _load_daily_context(ev), _user_key(ev, target_user_id), kind)
+        if held_kind:
+            kind = held_kind
+            title = _daily_item_title(kind)
+
     # 预先读取目标记录仅为快速失败：真正的归属校验在锁内重做，此处的结果不作为判定依据
     target_record = await _get_existing_daily_record(ev, target_user_id, kind)
     if target_record is None:
@@ -225,7 +251,7 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
     # 就按无修正处理，不为了补齐这个数字再进一次数据库。
     pre_role_name = str(getattr(target_record, 'name', '') or '')
     pre_favor = 0
-    if kind in ('wife', 'husband') and pre_role_name:
+    if kind in DAILY_FAVOR_KINDS and pre_role_name:
         pre_favor = await get_role_favor(target_user_id, ev.bot_id, pre_role_name)
 
     # 第 2、3 次抢同一类目标要扣积分；校验与扣费都在锁外，避免持锁做数据库往返。
@@ -280,8 +306,15 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
     rolled = False
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
-        bucket = _daily_bucket_name(kind)
         target_key = _user_key(ev, target_user_id)
+        # 锁内按最新快照重新解析目标持有的池：等待期间对方可能已经离婚重抽到另一个游戏。
+        # 解析不出具体池时保留原 kind，让下面的校验给出「今天还没有」而不是抛错。
+        if kind in DAILY_HUSBAND_KINDS:
+            held_kind = _group_held_kind(context, target_key, kind)
+            if held_kind:
+                kind = held_kind
+                title = _daily_item_title(kind)
+        bucket = _daily_bucket_name(kind)
         target_data = context[bucket].get(target_key)
         # 锁内重建记录：锁外预读的 target_record 只是快速失败用，期间目标可能已换人。
         locked_source = _record_from_dict(target_data) if isinstance(target_data, dict) else None
@@ -302,10 +335,14 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
         elif not _has_active_wife(target_data):
             refusal = f'对方今天还没有{title}呢~'
 
-        # 抢方必须处于无有效条目的状态：抢与被抢互斥，防止用抢夺替换自己已有的名额
+        # 抢方必须处于无有效条目的状态：抢与被抢互斥，防止用抢夺替换自己已有的名额。
+        # 分组类型要在整组内查——只看当前池的话，持有异环老公的人能再抢一个鸣潮老公，
+        # 一人一天两个老公的漏洞就是这么来的。
         if refusal is None:
-            robber_data = context[bucket].get(robber_id)
-            if _has_active_wife(robber_data):
+            held_own_kind = _group_held_kind(context, robber_id, kind)
+            if held_own_kind:
+                refusal = f'你今天已经有{_daily_item_title(held_own_kind)}了，先离婚再抢吧~'
+            elif _has_active_wife(context[bucket].get(robber_id)):
                 refusal = f'你今天已经有{title}了，先离婚再抢吧~'
 
         if refusal is None:
@@ -328,7 +365,7 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife', force: boo
                 updates.append(('rob_attempts', attempt_key, used + 1))
             # 萝莉/正太没有具体角色，也就没有好感度：defense 保持 None，不加任何修正。
             defense: FavorDefense | None = None
-            if kind in ('wife', 'husband'):
+            if kind in DAILY_FAVOR_KINDS:
                 # 锁外预读的好感度只对同一个角色有效：等待期间换了人就按基线处理，
                 # 传 0 会落到最低档、把成功率反而抬高 20%，与「无信息」的本意相反。
                 favor = pre_favor if locked_source.name == pre_role_name else FAVOR_BASELINE
@@ -591,12 +628,10 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
     retry_words = ROB_RETRY_COMMANDS.get(kind)
     if not retry_words:
         return
-    title = _daily_item_title(kind)
+    title = _daily_pool_label(kind)
 
     # 老公的抢夺能力跟随「今日老公」功能开关
-    if kind == 'husband' and not _husband_available():
-        return
-    if not _rob_enabled(kind):
+    if not _rob_available(kind):
         return
 
     target_user_id = _get_event_target_user_id(ev)
@@ -611,6 +646,13 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
     if target_user_id == robber_id:
         return await _safe_send(bot, f'自己抢自己的{title}也太奇怪了吧！')
 
+    # 与普通抢夺同源：老公组先按对方实际持有的池解析，池名确定后提示才说得准。
+    if kind in DAILY_HUSBAND_KINDS:
+        held_kind = _group_held_kind(await _load_daily_context(ev), _user_key(ev, target_user_id), kind)
+        if held_kind:
+            kind = held_kind
+            title = _daily_item_title(kind)
+
     # 目标记录预存在性校验，避免目标不存在时白扣积分。
     target_record = await _get_existing_daily_record(ev, target_user_id, kind)
     if target_record is None:
@@ -619,10 +661,14 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
     # 锁内二次确认状态：owned + 未被赠送锁死 + 抢方无老婆 + 次数确实用尽。
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
-        bucket = _daily_bucket_name(kind)
         target_key = _user_key(ev, target_user_id)
+        if kind in DAILY_HUSBAND_KINDS:
+            held_kind = _group_held_kind(context, target_key, kind)
+            if held_kind:
+                kind = held_kind
+                title = _daily_item_title(kind)
+        bucket = _daily_bucket_name(kind)
         target_data = context[bucket].get(target_key)
-        robber_data = context[bucket].get(robber_id)
         # 只读校验，不写回：这里用 get 而非 setdefault，避免仅查询就在内存上下文里建出空桶
         attempts = context.get('rob_attempts') or {}
         attempt_key = _rob_attempt_key(kind, robber_id)
@@ -634,7 +680,11 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
         # 与免费路径同源的锁定校验：漏掉它会在扣 10 分后才发现目标受保护。
         if _has_card(context, target_key, 'locked'):
             return await _safe_send(bot, f'对方的{title}已经锁定了，今天抢不动哦~')
-        if _has_active_wife(robber_data):
+        # 同上：分组类型按整组查，否则持有另一个游戏的老公也能再抢一个。
+        held_own_kind = _group_held_kind(context, robber_id, kind)
+        if held_own_kind:
+            return await _safe_send(bot, f'你今天已经有{_daily_item_title(held_own_kind)}了，先离婚再抢吧~')
+        if _has_active_wife(context[bucket].get(robber_id)):
             return await _safe_send(bot, f'你今天已经有{title}了，先离婚再抢吧~')
         # 只有还没抢过时才提示走免费路径；抢过 1~2 次的才允许付费再抢。
         # 兼容 wife 的 legacy 裸键（旧代码写入的是 user_id 而非 kind:user_id）。

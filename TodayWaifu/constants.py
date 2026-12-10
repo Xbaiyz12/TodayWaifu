@@ -425,6 +425,16 @@ def _daily_item_title(kind: str) -> str:
     return _daily_kind_metadata(kind).title
 
 
+def _daily_pool_label(kind: str) -> str:
+    """条目标题的「未解析」写法：老公组统一称「老公」。
+
+    裸词「抢/送老公」在读到记录之前并不知道落的是哪个游戏池，先说「鸣潮老公」
+    会在对方其实抽的是异环老公时给出错误信息；解析成功后调用方会换回
+    `_daily_item_title` 的精确标题。
+    """
+    return '老公' if kind in DAILY_HUSBAND_KINDS else _daily_item_title(kind)
+
+
 def _daily_kind_metadata(kind: str) -> DailyKindMetadata:
     """集中获取功能元数据，使 title / bucket 等派生字段共用同一份查表逻辑。"""
     return daily_kind_metadata(kind)

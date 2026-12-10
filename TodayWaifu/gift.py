@@ -15,6 +15,7 @@ from .favor import penalize_gift
 from .points import _add_points, _get_balance, _spend_points
 from .shared import (
     LOG_PREFIX,
+    DAILY_HUSBAND_KINDS,
     Bot,
     Event,
     WifeRecord,
@@ -30,6 +31,7 @@ from .shared import (
     _context_key,
     _record_to_dict,
     name_from_event,
+    _group_held_kind,
     _has_active_wife,
     _daily_item_title,
     _record_from_dict,
@@ -45,6 +47,7 @@ from .shared import (
     _get_existing_daily_record,
 )
 from .payloads import PendingGift
+from .constants import DAILY_FAVOR_KINDS, _daily_pool_label
 
 # 确认窗口与容量上限共同界定待确认表的行为：超时未确认自动作废，容量满时淘汰最早登记项。
 # 时限不设得更长是因为窗口越长，接受时状态已改变（被抢/被送/已离婚）的概率越高，
@@ -65,6 +68,13 @@ def _gift_enabled(kind: str) -> bool:
     return _cfg_bool(_daily_kind_metadata(kind).gift_enabled_key, True)
 
 
+def _gift_available(kind: str) -> bool:
+    """赠送是否可用：老公组还要额外看「今日老公」总开关。"""
+    if kind in DAILY_HUSBAND_KINDS and not _husband_available():
+        return False
+    return _gift_enabled(kind)
+
+
 def _gift_success_template(kind: str) -> str:
     # 配置为空串或 None 时回落到内置默认文案：用户清空配置项不应导致成功提示为空。
     metadata = _daily_kind_metadata(kind)
@@ -74,18 +84,24 @@ def _gift_success_template(kind: str) -> str:
 def _build_gift_success_text(role: RoleCandidate, target_user_id: str, kind: str) -> str:
     # 模板占位符由配置决定，此处一次性补齐全部可用字段；多传的键不会影响 format，
     # 从而让用户自定义模板时无需关心本函数提供了哪些字段。
+    # {title} 是老公分池后才有的：五个池共用一条文案模板，靠它把游戏名补进句子里。
     template = _gift_success_template(kind)
     return template.format(
         name=role.name,
         role_id='/'.join(role.role_ids),
         target=target_user_id,
+        title=_daily_item_title(kind),
     )
 
 
 def _gift_pending_key(ev: Event, target_user_id: str, kind: str = 'wife') -> str:
     # 键包含会话、类型与目标用户三者：同一会话内不同类型的赠送、以及针对不同对象的
     # 赠送是彼此独立的待确认项，必须能同时存在而不互相覆盖。
-    return f'{_context_key(ev)}:{kind}:{target_user_id}'
+    # 老公按游戏分池，但赠送只有一个入口（「送老公」/「接受老公赠送」）：待确认键
+    # 按「老公」归并，具体池子记在待确认项里，接受时再取——否则发起时解析出
+    # nte_husband，接受时用 husband 查同一个键，用户永远等不到自己的请求。
+    group_kind = 'husband' if kind in DAILY_HUSBAND_KINDS else kind
+    return f'{_context_key(ev)}:{group_kind}:{target_user_id}'
 
 
 async def _send_gift_result_image(
@@ -158,12 +174,11 @@ def clear_expired_pending_gifts() -> None:
 
 
 async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
-    title = _daily_item_title(kind)
+    # 老公分池后，解析出具体池子之前一律称「老公」：此时说「鸣潮老公」会误导。
+    title = _daily_pool_label(kind)
     # 功能状态在入口处先行判定：后续步骤会读取上下文并可能登记待确认项，
     # 未开启的能力不应产生任何副作用。
-    if kind == 'husband' and not _husband_available():
-        return
-    if not _gift_enabled(kind):
+    if not _gift_available(kind):
         return
     logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 在群 {ev.group_id or "direct"} 发起送{title}')
 
@@ -180,13 +195,21 @@ async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
     if target_user_id == giver_id:
         return await _safe_send(bot, f'不能把{title}送给自己哦！')
 
+    context = await _load_daily_context(ev)
+    # 老公按游戏分池，但玩家只有「送老公」一句命令：要送的是自己当天持有的那一个。
+    # 组内互斥保证最多一个，扫描不会送错；不扫描则固定按鸣潮池查会误报「你没有老公」。
+    if kind in DAILY_HUSBAND_KINDS:
+        held_kind = _group_held_kind(context, giver_id, kind)
+        if held_kind:
+            kind = held_kind
+            title = _daily_item_title(kind)
+
     giver_record = await _get_existing_daily_record(ev, giver_id, kind)
     if giver_record is None:
         return await _safe_send(bot, f'你今天还没有{title}，先去抽一个吧~')
 
     # 以下校验均为即时反馈，仅用于尽早告知用户不可赠送；写入前会在接受阶段重新校验，
     # 因此这里读到的状态即便随后失效也不会产生错误的落盘结果。
-    context = await _load_daily_context(ev)
     bucket = _daily_bucket_name(kind)
     giver_data = context[bucket].get(giver_id)
 
@@ -205,6 +228,10 @@ async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
 
     target_key = _user_key(ev, target_user_id)
     # 对方已有对象时直接拒绝：接受阶段还会再判一次，此处拦截可避免无谓的等待确认。
+    # 分组类型按整组查——接受方持有另一个游戏的老公时同样不能再收，否则一人两个老公。
+    held_by_target = _group_held_kind(context, target_key, kind)
+    if held_by_target:
+        return await _safe_send(bot, f'对方今天已经有{_daily_item_title(held_by_target)}了，不需要你送哦~')
     if _has_active_wife(context[bucket].get(target_key)):
         return await _safe_send(bot, f'对方今天已经有{title}了，不需要你送哦~')
 
@@ -223,17 +250,21 @@ async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
     item_text = title if kind == 'loli' else f'{title}{role.name}'
     if kind == 'shota':
         item_text = title
+    # 确认用的命令词固定按「老公」这一层称呼拼：注册的命令是「接受老公赠送」，
+    # 若拿池名（异环老公）去拼，用户会照着提示发一句根本不存在的命令。
+    command_label = _daily_pool_label(kind)
     text = (
         f'{giver_name} 想把今天的{item_text}送给你！\n'
-        f'请在 {GIFT_CONFIRM_TIMEOUT_SECONDS} 秒内发送「接受{title}赠送」，'
-        f'或发送「拒绝{title}赠送」，超时自动取消。' + secondhand_hint
+        f'请在 {GIFT_CONFIRM_TIMEOUT_SECONDS} 秒内发送「接受{command_label}赠送」，'
+        f'或发送「拒绝{command_label}赠送」，超时自动取消。' + secondhand_hint
     )
     await _safe_send(bot, [MessageSegment.at(target_user_id), '\n', text])
 
 
 async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
-    title = _daily_item_title(kind)
     # 待确认键以接受方为末段，故此处用接受者自身的键来查找。
+    # 具体池子在待确认项里，解析前先按「老公」这一层称呼兜底。
+    title = _daily_pool_label(kind)
     target_user_id = _user_key(ev)
     pending = _get_pending_gift(ev, target_user_id, kind)
     if pending is None:
@@ -247,11 +278,16 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
     # 若不先摘除，该请求会一直留到超时，用户在窗口内无法重新发起。
     _clear_pending_gift(ev, target_user_id, kind)
 
+    # 发起时记下了实际池子（例如异环老公），到这里才换成精确标题：接受方只发
+    # 「接受老公赠送」，池名必须从待确认项里取，不能靠命令词反推。
+    stored_kind = str(pending.get('kind') or '')
+    if stored_kind and stored_kind != kind:
+        kind = stored_kind
+        title = _daily_item_title(kind)
+
     # 与发起阶段同源的功能判定。此处不重新校验功能开关是否变化，
     # 因为开关变更属于运维操作，已登记的请求按登记时状态继续处理更符合预期。
-    if kind == 'husband' and not _husband_available():
-        return
-    if not _gift_enabled(kind):
+    if not _gift_available(kind):
         return
 
     giver_record = await _get_existing_daily_record(ev, giver_id, kind)
@@ -286,6 +322,9 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
         context = await _load_daily_context(ev)
         bucket = _daily_bucket_name(kind)
         giver_data = context[bucket].get(giver_id)
+        # 接受方在等待期间可能抽到了另一个游戏的同类对象（组内互斥，仍算「已有」），
+        # 所以分组类型要按整组查，否则会出现一人持有两个老公。
+        held_by_target = _group_held_kind(context, target_user_id, kind)
 
         # 逐项重新校验，并把失败原因写入 response 后统一在锁外发送，
         # 避免持锁做网络往返而阻塞同上下文的其它命令。
@@ -296,8 +335,10 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
             response = f'对方已经把{title}送给别人了，赠送已失效~'
         elif state == 'divorced':
             response = f'对方已经和{title}离婚了，赠送已失效~'
-        elif _has_active_wife(context[bucket].get(target_user_id)):
+        elif held_by_target:
             # 接受方在等待期间自己抽到了对象，此时接受会造成一人持有两份记录。
+            response = f'你现在已经有{_daily_item_title(held_by_target)}了，不需要接受赠送啦~'
+        elif _has_active_wife(context[bucket].get(target_user_id)):
             response = f'你现在已经有{title}了，不需要接受赠送啦~'
         else:
             # 从上下文中的字典重建记录：上下文里存的是原始 dict，
@@ -334,7 +375,7 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
 
     role = confirmed_giver_record.to_role()
     # 把角色送人，该角色对赠送者降好感；只有带角色名的条目才计入。
-    if kind in ('wife', 'husband', 'nte', 'pgr'):
+    if kind in DAILY_FAVOR_KINDS:
         await penalize_gift(giver_id, ev.bot_id, role.name)
     # 结果图归属赠送方（其记录被转出），因此用户键传 giver_id 而非接受方。
     await _send_gift_result_image(
@@ -349,7 +390,9 @@ async def _accept_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
 
 
 async def _reject_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
-    title = _daily_item_title(kind)
+    # 待确认项里记着实际池子，但拒绝只是撤销请求，用不到池名；
+    # 这里统一称「老公」，免得在没解析出池子时说错游戏。
+    title = _daily_pool_label(kind)
     target_user_id = _user_key(ev)
     # 无待确认项时不报错也不提示「已拒绝」：避免用户通过反复发送拒绝命令
     # 探测他人是否正在向自己发起赠送。

@@ -407,19 +407,19 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyWifeRobSuccessTemplate': GsStrConfig(
         '抢老婆成功文案',
-        '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 被抢用户 ID',
-        '抢老婆成功！你把对方今天的老婆{name}抢过来了！',
+        '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 被抢用户 ID，{title} 条目名（老婆/鸣潮老公/异环老公……）',
+        '抢老婆成功！你把对方今天的{title}{name}抢过来了！',
     ),
     'DailyHusbandRobEnabled': GsBoolConfig(
         '启用抢老公',
-        '开启后可以使用“抢老公 @对方”抢对方当天老公；当前仅对鸣潮老公生效，'
-        '异环/战双/终末地/白银之城的老公不支持抢夺',
+        '开启后可以使用“抢老公 @对方”抢对方当天老公；鸣潮/异环/战双/终末地/白银之城'
+        '通用，抢的是对方当前实际持有的那一个（一人一天只有一个老公）',
         True,
     ),
     'DailyHusbandRobSuccessTemplate': GsStrConfig(
         '抢老公成功文案',
-        '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 被抢用户 ID',
-        '抢老公成功！你把对方今天的老公{name}抢过来了！',
+        '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 被抢用户 ID，{title} 条目名（鸣潮老公/异环老公……）',
+        '抢老公成功！你把对方今天的{title}{name}抢过来了！',
     ),
     'DailyLoliRobEnabled': GsBoolConfig(
         '启用抢萝莉',
@@ -459,19 +459,19 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyWifeGiftSuccessTemplate': GsStrConfig(
         '送老婆成功文案',
-        '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 接收用户 ID',
-        '你把今天的老婆{name}送给了对方！',
+        '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 接收用户 ID，{title} 条目名（老婆/鸣潮老公/异环老公……）',
+        '你把今天的{title}{name}送给了对方！',
     ),
     'DailyHusbandGiftEnabled': GsBoolConfig(
         '启用送老公',
         '开启后可以使用“送老公 @对方”，对方发送“接受老公赠送”后完成赠送；'
-        '当前仅对鸣潮老公生效，其它游戏的老公不支持赠送',
+        '鸣潮/异环/战双/终末地/白银之城通用，送的是你当前实际持有的那一个',
         True,
     ),
     'DailyHusbandGiftSuccessTemplate': GsStrConfig(
         '送老公成功文案',
-        '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 接收用户 ID',
-        '你把今天的老公{name}送给了对方！',
+        '可用变量：{name} 角色名，{role_id} 数字 ID，{target} 接收用户 ID，{title} 条目名（鸣潮老公/异环老公……）',
+        '你把今天的{title}{name}送给了对方！',
     ),
     'DailyLoliGiftEnabled': GsBoolConfig(
         '启用送萝莉',
