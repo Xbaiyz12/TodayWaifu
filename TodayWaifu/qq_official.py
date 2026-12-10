@@ -44,9 +44,18 @@ from .constants import LOG_PREFIX, _cfg_bool as _main_cfg_bool
 from .media_plan import content_type_for_extension
 from ..daily_wife_config import DailyWifeQqBotConfig
 
-# GsCore 侧 QQ 官方机器人的 bot_id 前缀：群聊为 qqgroup，频道为 qqguild。
-# 个人账号（OB11）为 onebot，不在其中。
-QQ_OFFICIAL_BOT_IDS = {'qqgroup', 'qqguild'}
+# QQ 官方机器人在 GsCore 侧的 bot_id 取值。不同接法填的不是同一个词：
+# - GsCore 自带的官方 bot 实现填 ``qqgroup``（群聊）/ ``qqguild``（频道）；
+# - AstrBot 的 gscore 适配器直接拿平台名当 bot_id（见适配器 ``main.py`` 的
+#   ``bot_id = "onebot" if pn == "aiocqhttp" else pn``），官方平台即 ``qq_official``，
+#   webhook 接法再带一个后缀。
+# 漏掉后两者会让所有官机专用判断静默失效：图片按野机的 30MB 上限原样 base64 下发，
+# 而官方富媒体上传实测 ≥10MB 一律被拒，且一次失败要重试 5 次（白等 60 秒）。用户看到的
+# 就是「图发不出来，还半天没有任何回复」。
+QQ_OFFICIAL_BOT_IDS = {'qqgroup', 'qqguild', 'qq_official', 'qq_official_webhook'}
+
+# 平台名前缀：``qq_official_intl`` 之类的新变体不必逐个登记。
+QQ_OFFICIAL_BOT_ID_PREFIX = 'qq_official'
 
 # 表情包后端的请求上限：超时按生成较慢的 GIF 预留；体积上限 12MB，
 # 与旧实现的取值一致，超过即判定为异常响应而非正常表情包。
@@ -105,14 +114,25 @@ def _qq_bot_mode_enabled() -> bool:
     return _cfg_bool('DailyWifeQqBotMode', False)
 
 
+def _official_platform_name(value: object) -> bool:
+    """判断一个标识是否指向 QQ 官方机器人。
+
+    只取冒号前的一段：``qqgroup:12345`` 这类写法里，后半段是机器人自身 ID，不参与
+    平台判断。空值一律判否——缺字段的适配器不应被误认成官机。
+    """
+    text = str(value or '').split(':', 1)[0].strip().lower()
+    if not text:
+        return False
+    return text in QQ_OFFICIAL_BOT_IDS or text.startswith(QQ_OFFICIAL_BOT_ID_PREFIX)
+
+
 def _is_official_qq_bot(bot: Bot) -> bool:
     """判断本次事件是否来自 QQ 官方机器人。
 
     平台名取自 ``real_bot_id``（形如 ``qqgroup:12345``），回落到 ``bot_id``：
     部分适配器只填充其一，两者都取可使判断对适配器版本差异保持稳定。
     """
-    platform = str(bot.ev.real_bot_id or bot.ev.bot_id or '')
-    return platform.split(':', 1)[0].strip().lower() in QQ_OFFICIAL_BOT_IDS
+    return _official_platform_name(bot.ev.real_bot_id or bot.ev.bot_id)
 
 
 def _is_official_qq_event(ev: object) -> bool:
@@ -123,9 +143,7 @@ def _is_official_qq_event(ev: object) -> bool:
     形态，表现为「列表变成一条合并转发」。
     """
     for attr in ('real_bot_id', 'bot_id', 'WS_BOT_ID'):
-        value = getattr(ev, attr, '')
-        text = str(value or '').split(':', 1)[0].strip().lower()
-        if text in QQ_OFFICIAL_BOT_IDS:
+        if _official_platform_name(getattr(ev, attr, '')):
             return True
     return False
 

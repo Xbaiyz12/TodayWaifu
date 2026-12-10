@@ -1,3 +1,4 @@
+# AI生成
 # QQ 官方机器人模式的契约测试。
 #
 # 该模式的职责边界有三条，任一条被破坏都会造成用户可见的故障：
@@ -30,9 +31,7 @@ from qgbot import md as qmd
 ROOT = Path(__file__).resolve().parents[1]
 
 # qq_official 的扩展名 → MIME 映射复用 media_plan，exec 时需注入同名全局。
-_spec = spec_from_file_location(
-    'todaywaifu_media_plan_for_qq_official', ROOT / 'TodayWaifu' / 'media_plan.py'
-)
+_spec = spec_from_file_location('todaywaifu_media_plan_for_qq_official', ROOT / 'TodayWaifu' / 'media_plan.py')
 if _spec is None or _spec.loader is None:
     raise RuntimeError('cannot load media_plan')
 _plan = module_from_spec(_spec)
@@ -43,6 +42,7 @@ _MODULE_PATH = ROOT / 'TodayWaifu' / 'qq_official.py'
 
 _FUNCTION_NAMES = {
     '_qq_bot_mode_enabled',
+    '_official_platform_name',
     '_is_official_qq_bot',
     '_image_extension_and_size',
     '_content_type_for_extension',
@@ -292,11 +292,14 @@ class QqOfficialModeTests(unittest.IsolatedAsyncioTestCase):
             namespace['_image_extension_and_size'](buffer.getvalue())
 
     def test_official_bot_ids_cover_group_and_guild(self) -> None:
-        # 群聊 qqgroup 与频道 qqguild 都属官方机器人；onebot 必须排除
+        # 群聊 qqgroup 与频道 qqguild 都属官方机器人；AstrBot 的 gscore 适配器上报的是
+        # 平台名 qq_official，漏掉它会让全部官机专用逻辑静默失效；onebot 必须排除
         namespace = _load_namespace()
         is_official = namespace['_is_official_qq_bot']
         self.assertTrue(is_official(SimpleNamespace(ev=SimpleNamespace(real_bot_id='qqgroup:1', bot_id=''))))
         self.assertTrue(is_official(SimpleNamespace(ev=SimpleNamespace(real_bot_id='', bot_id='qqguild:2'))))
+        self.assertTrue(is_official(SimpleNamespace(ev=SimpleNamespace(real_bot_id='qq_official', bot_id=''))))
+        self.assertTrue(is_official(SimpleNamespace(ev=SimpleNamespace(real_bot_id='', bot_id='qq_official_webhook'))))
         self.assertFalse(is_official(SimpleNamespace(ev=SimpleNamespace(real_bot_id='onebot:1', bot_id='onebot:1'))))
 
 
@@ -422,6 +425,7 @@ class WifeListMarkdownTests(unittest.TestCase):
         self.assertTrue(is_official(SimpleNamespace(real_bot_id='qqgroup', bot_id='')))
         self.assertTrue(is_official(SimpleNamespace(real_bot_id='', bot_id='qqguild:2')))
         self.assertTrue(is_official(SimpleNamespace(real_bot_id='', bot_id='', WS_BOT_ID='qqgroup')))
+        self.assertTrue(is_official(SimpleNamespace(real_bot_id='qq_official', bot_id='')))
         self.assertFalse(is_official(SimpleNamespace(real_bot_id='onebot', bot_id='onebot')))
         self.assertFalse(is_official(SimpleNamespace()))
 
@@ -468,6 +472,8 @@ class MemberAvatarCacheTests(unittest.TestCase):
             'LOG_PREFIX': '[测试]',
             'URLError': URLError,
             'HTTPError': HTTPError,
+            # 头像下载新增内容校验依赖；本用例只验证 URL 缓存绕过，返回合法后缀即可
+            'detect_image_suffix': lambda data, _source: '.png' if data else '',
         }
         module = ast.Module(body=functions, type_ignores=[])
         ast.fix_missing_locations(module)
@@ -546,8 +552,8 @@ class QqOfficialConfigContractTests(unittest.TestCase):
         # 老用户的 qq_bot_config.json 里还留着六个废弃键（含明文密钥）；配置实例化之前
         # 必须先清掉，否则它们会继续出现在控制台上。
         source = (ROOT / 'daily_wife_config.py').read_text(encoding='utf-8-sig')
-        manifest = source[source.index('_LEGACY_QQ_BOT_KEYS'):]
-        manifest = manifest[:manifest.index(']')]
+        manifest = source[source.index('_LEGACY_QQ_BOT_KEYS') :]
+        manifest = manifest[: manifest.index(']')]
         for key in (
             '_DividerQqBotCos',
             'DailyWifeQqBotCosRegion',
@@ -600,12 +606,7 @@ class QqOfficialConfigContractTests(unittest.TestCase):
                     imported.extend(alias.name for alias in node.names)
             self.assertNotIn('DailyWifeConfig', imported, f'{name} 不应导入第 1 页实例')
         tree = ast.parse((ROOT / 'TodayWaifu' / 'qq_official.py').read_text(encoding='utf-8-sig'))
-        imported = [
-            alias.name
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom)
-            for alias in node.names
-        ]
+        imported = [alias.name for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for alias in node.names]
         self.assertIn('DailyWifeQqBotConfig', imported)
 
 

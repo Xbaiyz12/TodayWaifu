@@ -47,8 +47,19 @@ def _load_delivery(config: dict[str, Any]) -> tuple[dict[str, Any], list[str], A
         '_valid_member_text',
         '_qq_avatar_url',
         '_read_legacy_member_avatar',
+        # 通道压缩与「发不发得出去」的判定走真实实现：替身会把官机超限的兜底一并架空
+        '_official_platform_name',
+        '_is_official_bot',
+        '_shrink_limit_bytes',
+        '_fit_channel_image',
     }
-    constants = {'QQ_OFFICIAL_BOT_IDS'}
+    constants = {
+        'QQ_OFFICIAL_BOT_IDS',
+        'QQ_OFFICIAL_BOT_ID_PREFIX',
+        'WILD_IMAGE_MAX_BYTES',
+        'OFFICIAL_IMAGE_MAX_BYTES',
+        'OFFICIAL_IMAGE_TARGET_BYTES',
+    }
     body: list[ast.stmt] = [
         ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0),
     ]
@@ -87,7 +98,7 @@ def _load_delivery(config: dict[str, Any]) -> tuple[dict[str, Any], list[str], A
         '_upload_image': upload,
         '_image_message': image_message,
         '_shrink_image_sync': lambda image, limit=None: image,
-        '_shrink_limit_bytes': lambda bot=None: 30 * 1024 * 1024,
+        '_cfg_int': lambda key, default=0, minimum=0: config.get(key, default),
         'run_blocking': run_inline,
         'logger': SimpleNamespace(warning=lambda *args: None),
         'LOG_PREFIX': '[TEST]',
@@ -117,26 +128,43 @@ class MarryMemberDeliveryTests(unittest.IsolatedAsyncioTestCase):
         escaped = '你今天娶到的群友是 a\\*b\\_c\\[d\\]'
         image = ('image', b'MEMBER_AVATAR')
         cases = [
-            ('official', True, 'qqgroup:1', True, True, 'U1', text,
-             [('markdown', f'<qqbot-at-user id="U1" />\n\n{escaped}'), image]),
-            ('official-guild', True, 'qqguild:1', True, True, 'U1', text,
-             [('markdown', f'<qqbot-at-user id="U1" />\n\n{escaped}'), image]),
-            ('mode-off', False, 'qqgroup:1', True, True, 'U1', text,
-             [('at', 'U1'), '\n', text, image]),
-            ('mode-unset', None, 'qqgroup:1', True, True, 'U1', text,
-             [('at', 'U1'), '\n', text, image]),
-            ('personal-account', True, 'onebot:1', True, True, 'U1', text,
-             [('at', 'U1'), '\n', text, image]),
-            ('mentions-off', True, 'qqgroup:1', False, True, 'U1', text,
-             [text, image]),
-            ('direct', True, 'qqgroup:1', True, False, 'U1', text,
-             [text, image]),
-            ('no-user', True, 'qqgroup:1', True, True, None, text,
-             [text, image]),
-            ('official-no-text', True, 'qqgroup:1', True, True, 'U1', None,
-             [('markdown', '<qqbot-at-user id="U1" />'), image]),
-            ('personal-no-text', False, 'onebot:1', True, True, 'U1', None,
-             [('at', 'U1'), '\n', image]),
+            (
+                'official',
+                True,
+                'qqgroup:1',
+                True,
+                True,
+                'U1',
+                text,
+                [('markdown', f'<qqbot-at-user id="U1" />\n\n{escaped}'), image],
+            ),
+            (
+                'official-guild',
+                True,
+                'qqguild:1',
+                True,
+                True,
+                'U1',
+                text,
+                [('markdown', f'<qqbot-at-user id="U1" />\n\n{escaped}'), image],
+            ),
+            ('mode-off', False, 'qqgroup:1', True, True, 'U1', text, [('at', 'U1'), '\n', text, image]),
+            ('mode-unset', None, 'qqgroup:1', True, True, 'U1', text, [('at', 'U1'), '\n', text, image]),
+            ('personal-account', True, 'onebot:1', True, True, 'U1', text, [('at', 'U1'), '\n', text, image]),
+            ('mentions-off', True, 'qqgroup:1', False, True, 'U1', text, [text, image]),
+            ('direct', True, 'qqgroup:1', True, False, 'U1', text, [text, image]),
+            ('no-user', True, 'qqgroup:1', True, True, None, text, [text, image]),
+            (
+                'official-no-text',
+                True,
+                'qqgroup:1',
+                True,
+                True,
+                'U1',
+                None,
+                [('markdown', '<qqbot-at-user id="U1" />'), image],
+            ),
+            ('personal-no-text', False, 'onebot:1', True, True, 'U1', None, [('at', 'U1'), '\n', image]),
             ('direct-no-text', True, 'qqgroup:1', True, False, 'U1', None, image),
         ]
         for label, mode, platform, at_user, group, user_id, caption, expected in cases:
