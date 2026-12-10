@@ -70,6 +70,7 @@ from .shared import (
     _load_daily_context,
     _save_daily_records,
     _send_member_petpet,
+    daily_subcommand_sv,
     _blockquote_markdown,
     _daily_kind_metadata,
     _normalize_role_name,
@@ -89,7 +90,7 @@ from .shared import (
     husband_kind_for_wife_mode,
     _send_marry_member_result_image,
 )
-from .constants import _cfg_int
+from .constants import DAILY_WIFE_KINDS, _cfg_int
 from .group_game import (
     GROUP_GAME_RESET_WORDS,
     group_game_raw,
@@ -149,6 +150,7 @@ async def _ensure_daily_wife_record(
     user_id: str | int | None = None,
     mode: str = 'wife',
     specified_role: 'RoleCandidate | None' = None,
+    conflict: list[str] | None = None,
 ) -> WifeRecord | None:
     bucket = _daily_bucket_name(mode)
     salt = mode if mode != 'wife' else ''
@@ -201,6 +203,27 @@ async def _ensure_daily_wife_record(
             if existing_record is not None:
                 logger.debug(f'{LOG_PREFIX} 写入前发现已有 {mode} 记录，直接复用: {existing_record.name}')
                 return existing_record
+
+        # 互斥的最终复核必须在这里：调用方那次 _get_other_daily_wife_name 与本次写入
+        # 之间隔着整轮候选加载（图库网络可达数秒），同组另一个池可能已经被并发写入。
+        # 只查不写，命中就把名字交给调用方，由它回「你今天已经有X了」。
+        group: tuple[str, ...] = ()
+        if mode in DAILY_HUSBAND_KINDS:
+            group = DAILY_HUSBAND_KINDS
+        elif mode in DAILY_WIFE_KINDS:
+            group = DAILY_WIFE_KINDS
+        for sibling in group:
+            if sibling == mode:
+                continue
+            raw = context.get(_daily_bucket_name(sibling), {}).get(key)
+            if not isinstance(raw, dict):
+                continue
+            sibling_name = str(raw.get('name') or '').strip()
+            if sibling_name and _wife_state(raw) == 'owned':
+                logger.info(f'{LOG_PREFIX} 写入前复核命中同组已有记录 {sibling}:{sibling_name}，拒绝写入 {mode}')
+                if conflict is not None:
+                    conflict.append(sibling_name)
+                return None
 
         value = _record_to_dict(chosen, ev, key)
         await _save_daily_record(ev, bucket, key, value)
@@ -313,6 +336,24 @@ async def _wife_list_items(ev: Event, mode: str = 'wife') -> tuple[str, list[tup
 
     items.sort(key=lambda item: (item[0], item[1]))
     return f'今日{title}列表：', items
+
+
+async def _wife_group_list_items(
+    ev: Event, modes: tuple[str, ...] = DAILY_WIFE_KINDS
+) -> tuple[str, list[tuple[int, str, str]]]:
+    """把多个老婆池合并成一张表：本群今日老婆，不分游戏。
+
+    老婆组内互斥（一人一天最多一个），所以合并不会让同一个人出现两次；分开查再
+    合并而不是直接读所有桶，是为了复用各池对补偿老婆、被抢/送出状态的既有处理。
+    """
+    merged: list[tuple[int, str, str]] = []
+    for kind in modes:
+        _title, items = await _wife_list_items(ev, kind)
+        merged.extend(items)
+    if not merged:
+        return '今天本群还没有可用的老婆记录。', []
+    merged.sort(key=lambda item: (item[0], item[1]))
+    return '今日老婆列表：', merged
 
 
 def _wife_list_text_from_items(title_text: str, items: list[tuple[int, str, str]]) -> str:
@@ -572,10 +613,15 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
                 return await _safe_send(bot, '兑换失败，积分可能刚刚被用掉了，稍后再试试。')
             specify_charged = True
 
-        record = await _ensure_daily_wife_record(ev, mode=mode, specified_role=specified_role)
+        conflict: list[str] = []
+        record = await _ensure_daily_wife_record(ev, mode=mode, specified_role=specified_role, conflict=conflict)
         if record is None:
             if specify_charged:
                 await _add_points(ev.user_id, ev.bot_id, _SPECIFY_COST)
+            # 锁内复核发现同组已有记录：这比笼统的「没有找到角色」准确得多，
+            # 也避免用户以为是自己角色名写错了而反复重试。
+            if conflict:
+                return await _safe_send(bot, f'你今天已经有{conflict[0]}了，不要贪心！')
             if specified_role is not None:
                 return await _safe_send(
                     bot,
@@ -657,6 +703,9 @@ def _assign_words(target_key: str) -> tuple[str, ...]:
         return ('分配老婆', '分配今日老婆', '分配鸣潮老婆', '分配今日鸣潮老婆')
     if target_key == 'husband':
         return ('分配老公', '分配今日老公', '分配鸣潮老公', '分配今日鸣潮老公')
+    if target_key == 'pgr':
+        # 战双老婆不在目标表里，custom_role_target 会回落成鸣潮，拿不到正确标题
+        return ('分配战双老婆', '分配今日战双老婆')
     title = custom_role_target(target_key).title
     return (f'分配{title}', f'分配今日{title}')
 
@@ -671,6 +720,15 @@ def _split_assign_game(role_name: str, target: str) -> tuple[str, str]:
     异环老婆的目标截走——两类池子的角色与图堆互不相通。
     """
     suffix = custom_role_target(target).head_suffix
+    # 战双老婆没有目标登记项，游戏名写在参数里时同样要剥掉：
+    # 「分配战双老婆 露西亚」与「分配老婆 战双 露西亚」两种写法都要落到 pgr。
+    if suffix == '老婆':
+        for game, key in _EXTRA_ASSIGN_HEADS:
+            for prefix in (f'{game}老婆', game):
+                if role_name.startswith(prefix):
+                    rest = role_name[len(prefix) :].lstrip(' 的')
+                    if rest:
+                        return key, rest
     for item in CUSTOM_ROLE_TARGETS.values():
         if not item.keyword or item.head_suffix != suffix:
             continue
@@ -880,9 +938,17 @@ async def _send_default_daily_wife(bot: Bot, ev: Event, specified_name: str = ''
     return await _send_daily_wife(bot, ev, mode=mode, specified_name=specified_name)
 
 
-async def _send_wife_list(bot: Bot, ev: Event, mode: str = 'wife') -> None:
+async def _send_wife_list(
+    bot: Bot,
+    ev: Event,
+    mode: str = 'wife',
+    modes: tuple[str, ...] | None = None,
+) -> None:
     logger.debug(f'{LOG_PREFIX} 用户 {ev.user_id} 在群 {ev.group_id} 请求了 {mode} 列表')
-    title_text, items = await _wife_list_items(ev, mode)
+    if modes:
+        title_text, items = await _wife_group_list_items(ev, modes)
+    else:
+        title_text, items = await _wife_list_items(ev, mode)
     plain_text = _wife_list_text_from_items(title_text, items)
     # 官方机器人模式走 Markdown 引用块：该链路不支持合并转发，且裸文本多行会被折叠
     if _qq_bot_mode_enabled() and _is_official_qq_event(ev):
@@ -918,8 +984,8 @@ async def daily_wife_prefix(bot: Bot, ev: Event) -> list[str] | None:
 
         return await daily_wife_help(bot, ev)
     if specified_name == '列表':
-        # 「今日老婆 列表」与「老婆列表」等价：群维度记录，同样与默认游戏无关
-        return await _send_wife_list(bot, ev)
+        # 「今日老婆 列表」与「老婆列表」等价：群维度记录，合并所有游戏的老婆池
+        return await _send_wife_list(bot, ev, modes=DAILY_WIFE_KINDS)
     if specified_name == '离婚':
         # 「今日老婆离婚」也是离婚命令词，但本 prefix 的 priority 比 divorce_sv 小，
         # core 先命中这里、block=True 又中断后续，故在此转发，否则「离婚」会被当角色名。
@@ -960,7 +1026,16 @@ async def daily_wife_full(bot: Bot, ev: Event) -> None:
 async def daily_nte_wife_prefix(bot: Bot, ev: Event) -> None:
     if not _cfg_bool('DailyWifeNteEnabled', False):
         return
-    await _send_daily_wife(bot, ev, mode='nte', specified_name=str(ev.text or '').strip())
+    # 「今日异环老婆 列表 / 离婚」是同一入口的子命令：不转发的话它们会被当成
+    # 角色名去查库，回一句「未找到名为『列表』的异环老婆角色」。
+    text = str(ev.text or '').strip()
+    if text == '列表':
+        return await _send_wife_list(bot, ev, mode='nte')
+    if text == '离婚':
+        from .divorce import divorce_nte
+
+        return await divorce_nte(bot, ev)
+    await _send_daily_wife(bot, ev, mode='nte', specified_name=text)
 
 
 @daily_nte_wife_sv.on_fullmatch(
@@ -995,7 +1070,14 @@ async def daily_nte_wife_full(bot: Bot, ev: Event) -> None:
 async def daily_endfield_wife_prefix(bot: Bot, ev: Event) -> None:
     if not _cfg_bool('DailyWifeEndfieldEnabled', True):
         return
-    await _send_daily_wife(bot, ev, mode='endfield', specified_name=str(ev.text or '').strip())
+    text = str(ev.text or '').strip()
+    if text == '列表':
+        return await _send_wife_list(bot, ev, mode='endfield')
+    if text == '离婚':
+        from .divorce import divorce_endfield
+
+        return await divorce_endfield(bot, ev)
+    await _send_daily_wife(bot, ev, mode='endfield', specified_name=text)
 
 
 @daily_endfield_wife_sv.on_fullmatch(
@@ -1030,7 +1112,14 @@ async def daily_endfield_wife_full(bot: Bot, ev: Event) -> None:
 async def daily_silver_wife_prefix(bot: Bot, ev: Event) -> None:
     if not _cfg_bool('DailyWifeSilverEnabled', True):
         return
-    await _send_daily_wife(bot, ev, mode='silver', specified_name=str(ev.text or '').strip())
+    text = str(ev.text or '').strip()
+    if text == '列表':
+        return await _send_wife_list(bot, ev, mode='silver')
+    if text == '离婚':
+        from .divorce import divorce_silver
+
+        return await divorce_silver(bot, ev)
+    await _send_daily_wife(bot, ev, mode='silver', specified_name=text)
 
 
 @daily_silver_wife_sv.on_fullmatch(
@@ -1110,10 +1199,15 @@ async def daily_normal_wife_list(bot: Bot, ev: Event) -> None:
     aliases=['今日老婆·老婆列表', '今日老婆·可抽角色'],
 )
 async def daily_wife_list(bot: Bot, ev: Event) -> None:
-    # 列表内容是「本群每个人今天抽到的老婆」，属于群维度记录，不按作品拆分；
-    # 因此这里刻意不传 mode：所有老婆模式共用 wives 桶，传 _default_wife_mode()
-    # 只会让人误以为列表会按游戏过滤（老公的列表则由「X老公列表」各自读取自己的桶）。
-    await _send_wife_list(bot, ev)
+    # 列表是「本群每个人今天抽到的老婆」，属于群维度记录、不按作品拆分。但五个游戏
+    # 各有独立的桶（nte_wives / endfield_wives …），只读 wives 会让默认非鸣潮的群
+    # 永远显示「还没有记录」，所以必须合并所有老婆池再展示。
+    await _send_wife_list(bot, ev, modes=DAILY_WIFE_KINDS)
+
+
+# 「今日老婆 列表」与「老婆列表」等价，但它是查询命令、不该要指定老婆的权限。
+# 单独挂在低权限 SV 上，普通成员才能用（挂在 pm=1 的 SV 下会被 core 直接跳过）。
+daily_subcommand_sv.on_fullmatch(('今日老婆 列表', '今日老婆列表'), block=True)(daily_wife_list)
 
 
 @default_game_view_sv.on_fullmatch(
@@ -1314,16 +1408,24 @@ group_game_sv.on_fullmatch(
 # 全部挂在单一处理器上，靠 `ev.command`（core 记录的实际命中的命令词）反查目标，
 # 而不是为每个目标各注册一份闭包——闭包注册无法被兼容清单脚本静态识别，
 # 清单会以为「分配老婆」这些指令消失了，兼容性守卫随之失效。
+# 战双老婆没有登记在 CUSTOM_ROLE_TARGETS 里（它有独立的 pgr.py 与素材目录），
+# 但用户同样需要「分配战双老婆」：单独登记一条只参与指令解析的别名，走 pgr 池。
+_EXTRA_ASSIGN_HEADS: tuple[tuple[str, str], ...] = (('战双', 'pgr'),)
+
+
 def _assign_words_for(suffix: str) -> tuple[str, ...]:
     """按称呼（老婆/老公）汇总各目标的分配指令词，去重并保持目标表顺序。"""
-    return tuple(
-        dict.fromkeys(
-            word
-            for target in CUSTOM_ROLE_TARGETS.values()
-            if target.head_suffix == suffix
-            for word in _assign_words(target.key)
-        )
-    )
+    words = [
+        word
+        for target in CUSTOM_ROLE_TARGETS.values()
+        if target.head_suffix == suffix
+        for word in _assign_words(target.key)
+    ]
+    if suffix == '老婆':
+        # 目标表里没有战双老婆，词表得单独补：否则「分配战双老婆」完全没有触发器，
+        # 用户发出去得不到任何回应（而同结构的「分配战双老公」是好的）。
+        words.extend(('分配战双老婆', '分配今日战双老婆'))
+    return tuple(dict.fromkeys(words))
 
 
 _ASSIGN_WORDS: tuple[str, ...] = _assign_words_for('老婆')
@@ -1348,6 +1450,11 @@ def _assign_target_from_command(command: str, fallback: str = 'wife') -> str:
         head = f'{item.keyword}{item.head_suffix}'
         if head in text and (matched is None or len(head) > matched[0]):
             matched = (len(head), item.key)
+    # 战双老婆没有目标登记项，但「分配战双老婆」的命中词同样要能反查到 pgr
+    for game, key in _EXTRA_ASSIGN_HEADS:
+        head = f'{game}老婆'
+        if head in text and (matched is None or len(head) > matched[0]):
+            matched = (len(head), key)
     return matched[1] if matched else fallback
 
 
@@ -1364,9 +1471,14 @@ def husband_target_for_event(ev: Event, command: str) -> str:
     否则群主看到的提示与实际抽取不一致。
     """
     explicit = _assign_target_from_command(command, '')
-    if explicit:
-        return explicit
-    return husband_kind_for_wife_mode(_default_wife_mode(ev.group_id))
+    if not explicit:
+        # AI 工具路由会把 ev.command 覆写成触发器注册时的首个关键词（「今日老公」），
+        # 用户原话里的「异环」只剩在 text / raw_text 里。不看这两处就会落到本群默认池，
+        # 把记录写进错误的分片——这是唯一会真正串池的路径。
+        explicit = _assign_target_from_command(
+            f'{getattr(ev, "text", "") or ""} {getattr(ev, "raw_text", "") or ""}', ''
+        )
+    return explicit or husband_kind_for_wife_mode(_default_wife_mode(ev.group_id))
 
 
 @assign_wife_sv.on_prefix(
@@ -1512,6 +1624,10 @@ async def daily_husband_list(bot: Bot, ev: Event) -> None:
     if not _husband_available():
         return
     await _send_wife_list(bot, ev, mode=husband_target_for_event(ev, getattr(ev, 'command', '')))
+
+
+# 同老婆侧：查询命令不该要求「指定老婆」的权限，普通成员也要能用
+daily_subcommand_sv.on_fullmatch(('今日老公 列表', '今日老公列表'), block=True)(daily_husband_list)
 
 
 @marry_member_sv.on_fullmatch(

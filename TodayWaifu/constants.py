@@ -440,6 +440,25 @@ def _daily_bucket_name(kind: str) -> str:
 DAILY_WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
 
 
+# 带角色名、参与每日好感度发放与离婚惩罚的条目。萝莉/正太没有角色名，不在此列。
+# 定义为单一常量而非在各处各写一份：这两份清单都要覆盖「老婆按游戏分池」与
+# 「老公按游戏分池」两组，分散维护时新增游戏必然漏掉其中一处，表现为「抽到了却
+# 不加好感度」或「离婚不扣好感度」，且没有任何报错。
+# 与 ALL_DAILY_RECORD_KINDS 同样写字面量：测试会用 ast.literal_eval 校验该常量。
+DAILY_FAVOR_KINDS = (
+    'wife',
+    'nte',
+    'pgr',
+    'endfield',
+    'silver',
+    'husband',
+    'nte_husband',
+    'pgr_husband',
+    'endfield_husband',
+    'silver_husband',
+)
+
+
 # 参与每日记录清理与状态聚合的完整功能集合。此处为显式枚举而非动态推导，
 # 因为新功能若未登记便不会进入清理范围，会造成记录无界增长。
 # 老公按游戏分池后，每个池子都是独立桶，统一由 DAILY_HUSBAND_KINDS 展开——

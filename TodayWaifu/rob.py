@@ -556,13 +556,10 @@ def _rob_cost() -> int:
         return _ROB_RETRY_COST
 
 
-# 各条目命令前缀与别名；每种条目都有独立的"再抢"词表，避免前缀冲突
+# 各条目命令前缀与别名；每种条目都有独立的"再抢"词表，避免前缀冲突。
+# 老婆没有「再抢」词表：直接发「抢老婆」本身就会在第 2、3 次自动扣积分
+# （见 _send_rob_daily 的 charged 分支），另立一套词只是同一入口的重复写法。
 ROB_RETRY_COMMANDS = {
-    'wife': (
-        '再抢老婆',
-        '再抢一次老婆',
-        '重新抢老婆',
-    ),
     'husband': (
         '再抢老公',
         '再抢一次老公',
@@ -589,6 +586,11 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
 
     同时强制检查「次数确实用尽」：免费次数没用完的用户直接走普通抢老婆即可。
     """
+    # 老婆没有「再抢」词表：普通「抢老婆」在第 2、3 次自带扣费。这里兜一层，
+    # 避免将来误把这个 kind 传进来时在下面的词表下标上抛 KeyError。
+    retry_words = ROB_RETRY_COMMANDS.get(kind)
+    if not retry_words:
+        return
     title = _daily_item_title(kind)
 
     # 老公的抢夺能力跟随「今日老公」功能开关
@@ -641,7 +643,7 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
             used = 1
         # 主人抢老婆不记次数，attempts 恒为空；放行主人走积分流程，否则「再抢」永远提示没抢过。
         if used == 0 and not _is_master(ev):
-            normal_cmd = list(ROB_RETRY_COMMANDS[kind])[0].replace('再抢', '抢')
+            normal_cmd = retry_words[0].replace('再抢', '抢')
             return await _safe_send(bot, f'你今天还没抢过{title}呢，直接发【{normal_cmd} @对方】就行~')
         if not _is_master(ev) and used >= _rob_daily_limit():
             return await _safe_send(bot, f'今天已经抢过 {used} 次{title}啦，每天最多 {_rob_daily_limit()} 次~')
@@ -664,10 +666,6 @@ async def _send_rob_retry_kind(bot: Bot, ev: Event, kind: str) -> None:
     await _send_rob_daily(bot, ev, kind, force=True, prepaid=_rob_cost())
 
 
-async def rob_retry_wife(bot: Bot, ev: Event) -> None:
-    await _send_rob_retry_kind(bot, ev, 'wife')
-
-
 async def rob_retry_husband(bot: Bot, ev: Event) -> None:
     await _send_rob_retry_kind(bot, ev, 'husband')
 
@@ -681,22 +679,6 @@ async def rob_retry_shota(bot: Bot, ev: Event) -> None:
 
 
 # 前缀触发（带参数）：与普通抢命令一致，前缀命中后由目标解析在内部做错误提示
-@rob_sv.on_prefix(
-    ROB_RETRY_COMMANDS['wife'],
-    block=True,
-    to_ai="""消耗积分再抢一次老婆（消耗积分再抢，仍受当日抢夺次数上限约束）。
-    当用户说“再抢老婆”“重新抢老婆”时调用。
-
-    Args:
-        text: 目标用户，通常是 @用户 或用户 ID。
-    """,
-    covers=['消耗积分重试抢夺今日老婆'],
-    aliases=['今日老婆·再抢老婆'],
-)
-async def rob_retry_wife_prefix(bot: Bot, ev: Event) -> None:
-    await rob_retry_wife(bot, ev)
-
-
 @rob_sv.on_prefix(
     ROB_RETRY_COMMANDS['husband'],
     block=True,
@@ -742,22 +724,7 @@ async def rob_retry_shota_prefix(bot: Bot, ev: Event) -> None:
     await rob_retry_shota(bot, ev)
 
 
-# 裸命令同样必须注册：on_prefix 要求消息长于命令本身，只发「再抢老婆」不会有任何响应。
-@rob_sv.on_fullmatch(
-    ROB_RETRY_COMMANDS['wife'],
-    block=True,
-    to_ai="""消耗积分再抢一次老婆，需在命令后 @ 目标。
-    当用户只发“再抢老婆”但没说目标时调用，会提示补全目标。
-    Args:
-        text: 无需参数，留空。
-    """,
-    covers=['消耗积分重试抢夺今日老婆'],
-    aliases=['今日老婆·再抢老婆'],
-)
-async def rob_retry_wife_bare(bot: Bot, ev: Event) -> None:
-    await rob_retry_wife(bot, ev)
-
-
+# 裸命令同样必须注册：on_prefix 要求消息长于命令本身，只发「再抢老公」不会有任何响应。
 @rob_sv.on_fullmatch(
     ROB_RETRY_COMMANDS['husband'],
     block=True,

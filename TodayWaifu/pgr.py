@@ -15,7 +15,6 @@ from .points import _add_points, _get_balance, _spend_points
 from .review import _submit_to_review, move_staged_images
 from .shared import (
     LOG_PREFIX,
-    upload_image_max_bytes,
     Bot,
     Path,
     Event,
@@ -44,6 +43,7 @@ from .shared import (
     _load_daily_context,
     _save_daily_records,
     _normalize_role_name,
+    upload_image_max_bytes,
     _get_other_daily_wife_name,
     _invalidate_candidate_cache,
     _load_pgr_wife_candidates_detail,
@@ -215,14 +215,12 @@ async def _send_create_pgr_role(bot: Bot, ev: Event) -> None:
         # 空目录不产生候选，无需失效缓存；真正影响抽取池的是随后的上传动作
         await _safe_send(
             bot,
-            f'战双角色文件夹创建成功【{role_name}】\n'
-            f'接下来发送「上传战双老婆图片 {role_name}」并附带图片即可。',
+            f'战双角色文件夹创建成功【{role_name}】\n接下来发送「上传战双老婆图片 {role_name}」并附带图片即可。',
         )
     else:
         await _safe_send(
             bot,
-            f'战双角色文件夹已存在【{role_name}】\n'
-            f'可直接发送「上传战双老婆图片 {role_name}」补充图片。',
+            f'战双角色文件夹已存在【{role_name}】\n可直接发送「上传战双老婆图片 {role_name}」补充图片。',
         )
 
 
@@ -412,9 +410,7 @@ async def _send_daily_pgr_wife(
             if not await _spend_points(ev.user_id, ev.bot_id, specify_cost):
                 return await _safe_send(bot, '兑换失败，积分可能刚刚被用掉了，稍后再试试。')
             specify_charged = True
-        record, error = await _ensure_daily_pgr_wife_record(
-            ev, specified_role=specified_role
-        )
+        record, error = await _ensure_daily_pgr_wife_record(ev, specified_role=specified_role)
     if record is None:
         # 抽取失败（图库报错或空池）时指定费用原路退回，不能让用户白扣
         if specify_charged:
@@ -483,7 +479,17 @@ async def _send_daily_pgr_wife(
     aliases=['今日老婆·指定战双老婆'],
 )
 async def daily_pgr_wife_prefix(bot: Bot, ev: Event) -> None:
-    await _send_daily_pgr_wife(bot, ev, str(ev.text or '').strip())
+    # 子命令与其它作品保持一致：不转发的话「今日战双老婆 列表」会被当成角色名查库
+    text = str(ev.text or '').strip()
+    if text == '列表':
+        from .daily import _send_wife_list
+
+        return await _send_wife_list(bot, ev, mode='pgr')
+    if text == '离婚':
+        from .divorce import divorce_pgr
+
+        return await divorce_pgr(bot, ev)
+    await _send_daily_pgr_wife(bot, ev, text)
 
 
 @pgr_wife_sv.on_fullmatch(

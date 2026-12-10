@@ -134,7 +134,7 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
         await handler(object(), ev, mode='wife', specified_name='今汐')
 
         safe_send.assert_not_awaited()
-        ensure_record.assert_awaited_once_with(ev, mode='wife', specified_role=role)
+        ensure_record.assert_awaited_once_with(ev, mode='wife', specified_role=role, conflict=[])
         send_record.assert_awaited_once()
 
     async def test_assign_wife_handler_allows_non_master_once_sv_permits_entry(self) -> None:

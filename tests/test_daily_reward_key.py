@@ -1,8 +1,8 @@
-"""每日奖励的去重键必须带条目类型。
+"""每日奖励的去重键按「性别组」而不是按条目类型。
 
-需求是「今日老婆 / 今日老公 / 今日战双老婆 / 今日异环老婆 各得一次 20 积分 + 10 好感」。
-原实现只按用户去重，当天抽了老婆之后再抽老公/战双/异环会直接命中已发标记、拿不到奖励，
-这条测试锁住键里必须含 kind。
+组内互斥保证一个人一天最多持有一个老婆（或一个老公），所以同一个人换游戏再抽
+不应该重复领奖；老婆组与老公组互不影响，各发一份。若键里带 kind，用户离婚后
+换一个游戏再抽就能再领一次，老婆+老公十个池一天最多能领 10 份。
 """
 
 import ast
@@ -11,19 +11,32 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REWARD_PATH = ROOT / 'TodayWaifu' / 'daily_reward.py'
+CONSTANTS_PATH = ROOT / 'TodayWaifu' / 'constants.py'
+
+WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
+HUSBAND_KINDS = ('husband', 'nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband')
 
 
 def _extract(name: str, namespace: dict[str, object]) -> object:
     tree = ast.parse(REWARD_PATH.read_text(encoding='utf-8-sig'))
     node = next(
-        item
-        for item in tree.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name
+        item for item in tree.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name
     )
     module = ast.Module(body=[node], type_ignores=[])
     ast.fix_missing_locations(module)
     exec(compile(module, str(REWARD_PATH), 'exec'), namespace)  # noqa: S102
     return namespace[name]
+
+
+def _constant(name: str) -> object:
+    tree = ast.parse(CONSTANTS_PATH.read_text(encoding='utf-8-sig'))
+    node = next(
+        item
+        for item in tree.body
+        if isinstance(item, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == name for target in item.targets)
+    )
+    return ast.literal_eval(node.value)
 
 
 class RewardKeyTests(unittest.TestCase):
@@ -32,17 +45,33 @@ class RewardKeyTests(unittest.TestCase):
             '_user_key': lambda ev: ev,
             'Event': object,
             'str': str,
+            'DAILY_WIFE_KINDS': WIFE_KINDS,
+            'DAILY_HUSBAND_KINDS': HUSBAND_KINDS,
         }
+        _extract('_reward_group', namespace)
         fn = _extract('_reward_key', namespace)
         return fn(user_id, kind)
 
-    def test_four_kinds_do_not_share_one_key(self) -> None:
-        # 四类带角色名的抽取各自发一次：键必须互不相同
-        keys = {self._key('10001', kind) for kind in ('wife', 'husband', 'pgr', 'nte')}
-        self.assertEqual(len(keys), 4, f'四类指令共用了同一个键: {keys}')
+    def test_kind_lists_match_the_single_source_of_truth(self) -> None:
+        # 测试里写死两份清单是为了不依赖插件导入；这里锁住它们与真值源一致
+        self.assertEqual(_constant('DAILY_WIFE_KINDS'), WIFE_KINDS)
+        self.assertEqual(_constant('DAILY_FAVOR_KINDS'), (*WIFE_KINDS, *HUSBAND_KINDS))
+
+    def test_same_group_shares_one_key(self) -> None:
+        # 组内换游戏不能再领一次
+        self.assertEqual(self._key('10001', 'wife'), self._key('10001', 'endfield'))
+        self.assertEqual(self._key('10001', 'husband'), self._key('10001', 'silver_husband'))
+        self.assertEqual(self._key('10001', 'wife'), self._key('10001', 'pgr'))
+
+    def test_two_groups_are_isolated(self) -> None:
+        self.assertNotEqual(self._key('10001', 'wife'), self._key('10001', 'husband'))
+        self.assertNotEqual(self._key('10001', 'endfield'), self._key('10001', 'endfield_husband'))
+
+    def test_loli_and_shota_keep_their_own_keys(self) -> None:
+        keys = {self._key('10001', kind) for kind in ('loli', 'shota', 'wife', 'husband')}
+        self.assertEqual(len(keys), 4, f'萝莉/正太与两组共用了键: {keys}')
 
     def test_same_kind_same_user_is_stable(self) -> None:
-        # 同一用户同一类型重复抽卡要命中同一个键，否则会一天发多次
         self.assertEqual(self._key('10001', 'wife'), self._key('10001', 'wife'))
 
     def test_different_users_are_isolated(self) -> None:

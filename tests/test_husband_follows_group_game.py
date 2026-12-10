@@ -69,6 +69,18 @@ def _target(key: str, keyword: str, head_suffix: str) -> SimpleNamespace:
     return SimpleNamespace(key=key, keyword=keyword, head_suffix=head_suffix)
 
 
+def _assign_namespace() -> dict:
+    """装配 _assign_target_from_command 的依赖：目标表 + 表外补登记的战双老婆。
+
+    战双老婆不在 CUSTOM_ROLE_TARGETS 里，靠 _EXTRA_ASSIGN_HEADS 参与匹配；
+    这里从源码提取，避免测试自己复制一份后在真值变化时静默脱节。
+    """
+    namespace: dict = {'CUSTOM_ROLE_TARGETS': _TARGETS}
+    _extract_assignment(DAILY_PATH, '_EXTRA_ASSIGN_HEADS', namespace)
+    _extract_function(DAILY_PATH, '_assign_target_from_command', namespace)
+    return namespace
+
+
 # 只放测试用得到的几个目标：够覆盖「显式游戏名」「同游戏不同称呼」两种歧义即可
 _TARGETS = {
     'wife': _target('wife', '鸣潮', '老婆'),
@@ -127,7 +139,7 @@ class HusbandTargetForEventTests(unittest.TestCase):
             **_kind_namespace(),
         }
         namespace['_assign_target_from_command'] = _extract_function(
-            DAILY_PATH, '_assign_target_from_command', {'CUSTOM_ROLE_TARGETS': _TARGETS}
+            DAILY_PATH, '_assign_target_from_command', _assign_namespace()
         )
 
         def _default_wife_mode(group_id: object = None) -> str:
@@ -241,7 +253,7 @@ class EndToEndResolutionTests(unittest.TestCase):
         _extract_function(DAILY_PATH, '_configured_default_game', namespace)
         namespace['_default_wife_mode'] = _extract_function(DAILY_PATH, '_default_wife_mode', namespace)
         namespace['_assign_target_from_command'] = _extract_function(
-            DAILY_PATH, '_assign_target_from_command', {'CUSTOM_ROLE_TARGETS': _TARGETS}
+            DAILY_PATH, '_assign_target_from_command', _assign_namespace()
         )
         self.resolve = _extract_function(DAILY_PATH, 'husband_target_for_event', namespace)
 

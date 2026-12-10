@@ -21,9 +21,7 @@ def _read(path: Path) -> str:
 def _extract_function(path: Path, name: str, namespace: dict) -> object:
     tree = ast.parse(_read(path))
     node = next(
-        item
-        for item in tree.body
-        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name
+        item for item in tree.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == name
     )
     module = ast.Module(body=[node], type_ignores=[])
     ast.fix_missing_locations(module)
@@ -67,6 +65,8 @@ class AssignWordsTests(unittest.TestCase):
         namespace: dict = {
             'CUSTOM_ROLE_TARGETS': targets.CUSTOM_ROLE_TARGETS,
             'custom_role_target': targets.custom_role_target,
+            # 战双老婆不在目标表里，靠这张补登记表参与「分配战双老婆」的解析
+            '_EXTRA_ASSIGN_HEADS': (('战双', 'pgr'),),
         }
         self.assign_words = _extract_function(DAILY_PATH, '_assign_words', namespace)
         self.namespace = namespace
@@ -87,6 +87,11 @@ class AssignWordsTests(unittest.TestCase):
                 self.assertTrue(word.startswith('分配'), word)
                 self.assertNotEqual(word, '分配老婆', key)
 
+    def test_pgr_wife_assign_words_exist(self) -> None:
+        # 战双老婆不在目标表里：词表必须单独补，否则「分配战双老婆」没有触发器
+        self.assertEqual(self.assign_words('pgr')[0], '分配战双老婆')
+        self.assertIn('分配今日战双老婆', self.assign_words('pgr'))
+
 
 class AssignTargetRoutingTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -94,6 +99,8 @@ class AssignTargetRoutingTests(unittest.TestCase):
         namespace: dict = {
             'CUSTOM_ROLE_TARGETS': targets.CUSTOM_ROLE_TARGETS,
             'custom_role_target': targets.custom_role_target,
+            # 战双老婆不在目标表里，靠这张补登记表参与「分配战双老婆」的解析
+            '_EXTRA_ASSIGN_HEADS': (('战双', 'pgr'),),
         }
         self.split = _extract_function(DAILY_PATH, '_split_assign_game', namespace)
         self.routing = _extract_function(DAILY_PATH, '_assign_target_from_command', namespace)
@@ -138,6 +145,16 @@ class AssignTargetRoutingTests(unittest.TestCase):
         # 老婆目标里带「老公」的游戏名不应被当成老公池
         self.assertEqual(self.split('异环 今汐', 'nte'), ('nte', '今汐'))
 
+    def test_pgr_wife_routes_from_command_and_from_argument(self) -> None:
+        # 战双老婆没有目标登记项：命中词与参数里的游戏名都要能落到 pgr，
+        # 否则「分配战双老婆」完全无响应（而同结构的「分配战双老公」是好的）。
+        self.assertEqual(self.routing('分配战双老婆'), 'pgr')
+        self.assertEqual(self.routing('分配今日战双老婆'), 'pgr')
+        self.assertEqual(self.split('战双 露西亚', 'wife'), ('pgr', '露西亚'))
+        self.assertEqual(self.split('战双老婆 露西亚', 'wife'), ('pgr', '露西亚'))
+        # 参数只写游戏名时不剥空，保持原样交给「未找到」提示
+        self.assertEqual(self.split('战双', 'wife'), ('wife', '战双'))
+
 
 class AssignSourceTests(unittest.TestCase):
     """源码级契约：分配必须按目标取池子，且只有鸣潮清理补偿桶。"""
@@ -171,7 +188,7 @@ class AssignSourceTests(unittest.TestCase):
             self.assertNotIn(f'分配{target.title}', words)
 
     def test_candidates_are_loaded_by_target(self) -> None:
-        block = self.source[self.source.index('async def _send_assign_wife('):]
+        block = self.source[self.source.index('async def _send_assign_wife(') :]
         block = block[: block.index('async def _send_assign_husband(')]
         # 写死 'wife' 就会「分配终末地老婆」却去鸣潮池里找，最后报未找到
         self.assertIn('_load_candidates(target)', block)
@@ -179,7 +196,7 @@ class AssignSourceTests(unittest.TestCase):
         self.assertIn('_filter_by_mode(candidates, target)', block)
 
     def test_record_is_saved_into_target_bucket(self) -> None:
-        block = self.source[self.source.index('async def _send_assign_wife('):]
+        block = self.source[self.source.index('async def _send_assign_wife(') :]
         block = block[: block.index('async def _send_assign_husband(')]
         self.assertIn('_daily_bucket_name(target)', block)
         # safe_wives 只有鸣潮老婆有「被抢补偿」机制，写进其它池子也无从读取

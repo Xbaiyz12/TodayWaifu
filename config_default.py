@@ -412,7 +412,8 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyHusbandRobEnabled': GsBoolConfig(
         '启用抢老公',
-        '开启后可以使用"抢老公 @对方"抢对方当天老公',
+        '开启后可以使用“抢老公 @对方”抢对方当天老公；当前仅对鸣潮老公生效，'
+        '异环/战双/终末地/白银之城的老公不支持抢夺',
         True,
     ),
     'DailyHusbandRobSuccessTemplate': GsStrConfig(
@@ -463,7 +464,8 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyHusbandGiftEnabled': GsBoolConfig(
         '启用送老公',
-        '开启后可以使用“送老公 @对方”，对方发送“接受老公赠送”后完成赠送',
+        '开启后可以使用“送老公 @对方”，对方发送“接受老公赠送”后完成赠送；'
+        '当前仅对鸣潮老公生效，其它游戏的老公不支持赠送',
         True,
     ),
     'DailyHusbandGiftSuccessTemplate': GsStrConfig(

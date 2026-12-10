@@ -67,6 +67,7 @@ def _load_status_globals(clock: _FakeClock, calls: list[str]) -> dict[str, Any]:
         'time': clock,
         '_today_key': lambda: '2026-09-24',
         '_daily_bucket_name': lambda kind: kind,
+        'DAILY_WIFE_KINDS': ('wife', 'nte', 'pgr', 'endfield', 'silver'),
         'DAILY_HUSBAND_KINDS': ('husband', 'nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband'),
         'DailyWifeRecord': _FakeRecord(calls),
         'STATUS_MIN_RECOMPUTE_SECONDS': 30.0,

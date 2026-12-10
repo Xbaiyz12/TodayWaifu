@@ -274,6 +274,10 @@ master_whitelist_view_sv = SV('今日老婆-主人白名单查询', priority=2)
 specify_wife_sv = SV('今日老婆-指定老婆', pm=1, priority=2)
 wife_list_sv = SV('今日老婆-老婆列表', priority=3)
 husband_list_sv = SV('今日老婆-老公列表', priority=3)
+# 「今日老婆 列表」这类子命令：core 在进入处理器之前就会跳过权限不足的 SV，
+# 挂在 specify_wife_sv（pm=1）下时普通成员发出去完全没有响应。用独立的低权限
+# SV 且 priority 更小，保证它在「指定老婆」的前缀匹配之前命中。
+daily_subcommand_sv = SV('今日老婆-子命令', priority=1)
 marry_member_sv = SV('今日老婆-娶群友', priority=3)
 rob_sv = SV('今日老婆-抢老婆', priority=3)
 gift_sv = SV('今日老婆-送老婆', priority=3)
@@ -523,6 +527,7 @@ __all__ = [
     'rob_sv',
     'specify_wife_sv',
     'wife_list_sv',
+    'daily_subcommand_sv',
     'logger',
     'register_help',
     'time',

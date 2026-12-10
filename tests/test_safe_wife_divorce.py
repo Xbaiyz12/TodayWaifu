@@ -60,6 +60,19 @@ class SafeWifeDivorceTests(unittest.IsolatedAsyncioTestCase):
             # 跨池提示由 tests/test_divorce_cross_pool_hint.py 单独覆盖；这里只需要
             # 「本池没有记录时回一句」的既有断言成立，故置空。
             '_divorce_hint': lambda context, user_key, kind: '',
+            'DAILY_WIFE_KINDS': ('wife', 'nte', 'pgr', 'endfield', 'silver'),
+            'DAILY_FAVOR_KINDS': (
+                'wife',
+                'nte',
+                'pgr',
+                'endfield',
+                'silver',
+                'husband',
+                'nte_husband',
+                'pgr_husband',
+                'endfield_husband',
+                'silver_husband',
+            ),
             'penalize_divorce': AsyncMock(),
         }
         self.lock = asyncio.Lock()

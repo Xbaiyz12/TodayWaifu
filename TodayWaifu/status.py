@@ -24,6 +24,7 @@ from .shared import (
     _today_key,
     _daily_bucket_name,
 )
+from .constants import DAILY_WIFE_KINDS
 
 # 聚合快照的进程内状态，四者语义互相独立：
 # `_STATUS_INFLIGHT` 让并发读取共享同一次查询（单飞合并，避免缓存未命中时的惊群）；
@@ -87,7 +88,8 @@ async def _today_record_counts() -> dict[str, int]:
     task = _STATUS_INFLIGHT
     if task is None:
         bucket_names = (
-            _daily_bucket_name('wife'),
+            # 老婆同样按游戏分池：只统计 wives 会让默认设成异环/终末地的群显示 0
+            *(_daily_bucket_name(kind) for kind in DAILY_WIFE_KINDS),
             _daily_bucket_name('loli'),
             _daily_bucket_name('shota'),
             # 老公按游戏分池后每个游戏一个桶：只统计鸣潮会让状态页的数字凭空少一半
@@ -132,7 +134,13 @@ async def _today_record_count(kind: str) -> int:
 
 
 async def get_today_wife_count() -> int:
-    return await _today_record_count('wife')
+    """今日老婆总数：与老公侧同口径，把所有游戏的老婆池加在一起。
+
+    组内互斥保证每人每天最多一个老婆，所以求和不会把同一个人算两次；
+    只取 wives 则会让默认游戏不是鸣潮的群，状态页长期显示 0。
+    """
+    counts = await _today_record_counts()
+    return sum(int(counts.get(_daily_bucket_name(kind), 0)) for kind in DAILY_WIFE_KINDS)
 
 
 async def get_today_loli_count() -> int:

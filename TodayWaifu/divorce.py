@@ -28,7 +28,7 @@ from .shared import (
     _load_daily_context,
     _save_daily_records,
 )
-from .constants import DAILY_WIFE_KINDS, _cfg_int
+from .constants import DAILY_WIFE_KINDS, DAILY_FAVOR_KINDS, _cfg_int
 
 # 同一语义提供多组命令写法：各平台用户习惯不同（「离婚」「和老婆离婚」「今日老婆离婚」
 # 都在实际使用中出现），全部列入匹配集合，避免用户因措辞差异而收不到响应。
@@ -128,7 +128,25 @@ def _divorce_hint(context: dict, user_key: str, kind: str) -> str:
     return f'\n你今天抽的是{"、".join(titles)}，要离它请发{commands}。'
 
 
-async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
+def _find_owned_daily_kind(context: dict, user_key: str, kind: str) -> str:
+    """在同一性别组内找出用户当天真正持有的那个池；找不到时原样返回。
+
+    裸词「离婚」必须能离掉当天任意一个老婆：老婆组内互斥、一天最多一个，所以按组
+    查找不会离错人。不这样做的话，管理员同一天改过本群默认游戏，用户就离不掉自己
+    上午抽到的那个老婆，只能去猜该敲哪个游戏名的写法。
+    """
+    for other in _sibling_divorce_kinds(kind) or (kind,):
+        raw = context.get(_daily_bucket_name(other), {}).get(user_key)
+        if not isinstance(raw, dict):
+            continue
+        if not str(raw.get('name') or '').strip():
+            continue
+        if _wife_state(raw) == 'owned':
+            return other
+    return kind
+
+
+async def _send_divorce(bot: Bot, ev: Event, kind: str, scan_group: bool = False) -> None:
     user_key = _user_key(ev)
     # 展示名统一走类型元数据：老公按游戏分池后，这里若继续用写死的字典，
     # 新增的「异环老公」等键会直接 KeyError，整条离婚命令无响应。
@@ -143,6 +161,16 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
     # 且第二次写入基于已过期的快照，可能覆盖期间发生的抢/送结果。
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
+        cmd_text = str(getattr(ev, 'command', '') or getattr(ev, 'text', '') or getattr(ev, 'raw_text', '')).strip()
+        is_member_cmd = kind == 'wife' and '群友' in cmd_text
+        # 裸词离婚（「离婚」「老婆离婚」）按组查找当天真正持有的老婆：用户同一天可能
+        # 先抽了鸣潮、之后管理员把本群默认改成终末地，此时按默认池查会误报「没有」。
+        # 群友命令不参与：它的目标在 marry_members，与老婆池无关。
+        if scan_group and not is_member_cmd:
+            held_kind = _find_owned_daily_kind(context, user_key, kind)
+            if held_kind != kind:
+                kind = held_kind
+                title = _daily_item_title(kind)
         bucket_name = _daily_bucket_name(kind)
         bucket = context[bucket_name]
         record = bucket.get(user_key)
@@ -152,8 +180,6 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
             if isinstance(safe_record, dict) and str(safe_record.get('name') or '').strip():
                 bucket_name = 'safe_wives'
                 record = safe_record
-        cmd_text = str(getattr(ev, 'command', '') or getattr(ev, 'text', '') or getattr(ev, 'raw_text', '')).strip()
-        is_member_cmd = kind == 'wife' and '群友' in cmd_text
         if is_member_cmd:
             marry_record = context.get('marry_members', {}).get(user_key)
             if isinstance(marry_record, dict) and str(marry_record.get('name') or '').strip():
@@ -212,7 +238,7 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
         # 锁定保护绑定在「当前这段婚姻」上，离婚后应随之失效，不能延续到新抽到的老婆。
         await _set_card(ev, user_key, 'locked', False)
         # 离婚让该角色对提出者降好感；只有带角色名的条目才计入，萝莉/正太/群友不参与。
-        if (kind in ('wife', 'nte', 'pgr') or kind in DAILY_HUSBAND_KINDS) and divorced_role_name:
+        if kind in DAILY_FAVOR_KINDS and divorced_role_name:
             await penalize_divorce(user_key, ev.bot_id, divorced_role_name)
     if response is not None:
         return await _safe_send(bot, response)
@@ -231,7 +257,9 @@ async def _send_divorce(bot: Bot, ev: Event, kind: str) -> None:
     aliases=['今日老婆·离婚', '今日老婆·和老婆离婚'],
 )
 async def divorce_wife(bot: Bot, ev: Event) -> None:
-    await _send_divorce(bot, ev, 'wife')
+    # 裸词「离婚」离掉当天持有的那一个老婆，无论它来自哪个游戏池：组内互斥保证
+    # 一天最多一个，因此不存在「离错人」的可能，也不需要用户先猜群默认是哪个游戏。
+    await _send_divorce(bot, ev, 'wife', scan_group=True)
 
 
 @divorce_sv.on_fullmatch(

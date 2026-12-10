@@ -340,7 +340,7 @@
       },
       {
         "key": "DailyHusbandRobEnabled",
-        "expr": "GsBoolConfig('启用抢老公', '开启后可以使用\"抢老公 @对方\"抢对方当天老公', True)"
+        "expr": "GsBoolConfig('启用抢老公', '开启后可以使用“抢老公 @对方”抢对方当天老公；当前仅对鸣潮老公生效，异环/战双/终末地/白银之城的老公不支持抢夺', True)"
       },
       {
         "key": "DailyHusbandRobSuccessTemplate",
@@ -384,7 +384,7 @@
       },
       {
         "key": "DailyHusbandGiftEnabled",
-        "expr": "GsBoolConfig('启用送老公', '开启后可以使用“送老公 @对方”，对方发送“接受老公赠送”后完成赠送', True)"
+        "expr": "GsBoolConfig('启用送老公', '开启后可以使用“送老公 @对方”，对方发送“接受老公赠送”后完成赠送；当前仅对鸣潮老公生效，其它游戏的老公不支持赠送', True)"
       },
       {
         "key": "DailyHusbandGiftSuccessTemplate",
@@ -848,11 +848,6 @@
     },
     {
       "file": "TodayWaifu/rob.py",
-      "function": "rob_retry_wife_prefix",
-      "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['wife'], block=True, to_ai='消耗积分再抢一次老婆（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢老婆”“重新抢老婆”时调用。\\n\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老婆'], aliases=['今日老婆·再抢老婆'])"
-    },
-    {
-      "file": "TodayWaifu/rob.py",
       "function": "rob_retry_husband_prefix",
       "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['husband'], block=True, to_ai='消耗积分再抢一次老公（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢老公”“重新抢老公”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日老公'], aliases=['今日老婆·再抢老公'])"
     },
@@ -865,11 +860,6 @@
       "file": "TodayWaifu/rob.py",
       "function": "rob_retry_shota_prefix",
       "decorator": "rob_sv.on_prefix(ROB_RETRY_COMMANDS['shota'], block=True, to_ai='消耗积分再抢一次正太（消耗积分再抢，仍受当日抢夺次数上限约束）。\\n    当用户说“再抢正太”“重新抢正太”时调用。\\n    Args:\\n        text: 目标用户，通常是 @用户 或用户 ID。\\n    ', covers=['消耗积分重试抢夺今日正太'], aliases=['今日老婆·再抢正太'])"
-    },
-    {
-      "file": "TodayWaifu/rob.py",
-      "function": "rob_retry_wife_bare",
-      "decorator": "rob_sv.on_fullmatch(ROB_RETRY_COMMANDS['wife'], block=True, to_ai='消耗积分再抢一次老婆，需在命令后 @ 目标。\\n    当用户只发“再抢老婆”但没说目标时调用，会提示补全目标。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['消耗积分重试抢夺今日老婆'], aliases=['今日老婆·再抢老婆'])"
     },
     {
       "file": "TodayWaifu/rob.py",

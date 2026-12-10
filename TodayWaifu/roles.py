@@ -204,8 +204,7 @@ def _load_custom_only_candidates(mode: str) -> tuple[tuple[RoleCandidate, ...] |
     candidates = _load_custom_upload_candidates(target.key)
     if not candidates:
         return None, (
-            f'还没有可用的{target.title}素材。请先发送「上传{target.title}图片 角色名」并附带图片，'
-            f'上传成功后即可抽取。'
+            f'还没有可用的{target.title}素材。请先发送「上传{target.title}图片 角色名」并附带图片，上传成功后即可抽取。'
         )
     return candidates, None
 
@@ -504,6 +503,11 @@ def _filter_by_mode(
 ) -> tuple['RoleCandidate', ...]:
     role_mode = _role_mode(mode)
     if role_mode == 'normal':
+        return candidates
+    # 战双的候选由专属加载器直接从战双图库取，本身已经限定在该作品内；它没有
+    # ID 对照表，再按对照表过滤只会得到空集——「分配战双老婆」因此长期提示
+    # 「未找到角色」。这里与 normal 同样直接放行。
+    if role_mode == 'pgr':
         return candidates
     if role_mode == 'wife' and _cfg_bool('DailyWifeNormalEnabled', False):
         return candidates

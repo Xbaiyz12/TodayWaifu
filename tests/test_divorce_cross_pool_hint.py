@@ -4,6 +4,7 @@
 # 并不存在。真正残留的窗口只有同一天：早上群设置是鸣潮、抽了鸣潮老公，中午管理员
 # 改成终末地，此时「老公离婚」按终末地查，会得到「你今天没有可以离婚的终末地老公」。
 # 这里锁定的是：这种时候要提示该敲哪一句，而不是跨池自动离婚，也不能跨性别组提示。
+import re
 import ast
 import unittest
 from pathlib import Path
@@ -26,18 +27,16 @@ _TITLES = {
     'endfield_husband': '终末地老公',
     'silver_husband': '白银之城老公',
 }
-_BUCKETS = {
-    'wife': 'wives',
-    'nte': 'ntes',
-    'pgr': 'pgrs',
-    'endfield': 'endfields',
-    'silver': 'silvers',
-    'husband': 'husbands',
-    'nte_husband': 'nte_husbands',
-    'pgr_husband': 'pgr_husbands',
-    'endfield_husband': 'endfield_husbands',
-    'silver_husband': 'silver_husbands',
-}
+
+
+def _real_buckets() -> dict[str, str]:
+    """从 kind_metadata 抓真实桶名。
+
+    此前测试里手写了一套 'ntes'/'pgrs'，与真值 'nte_wives' 不符：测试自洽，
+    却永远发现不了桶名映射的漂移，等于把这个提示的接线测成了空中楼阁。
+    """
+    text = _read(KIND_PATH)
+    return dict(re.findall(r"'(\w+)': DailyKindMetadata\(\s*\n\s*bucket='([^']+)'", text))
 
 
 def _read(path: Path) -> str:
@@ -88,9 +87,10 @@ def _wife_state(raw: object) -> str:
 
 
 def _namespace() -> dict:
+    buckets = _real_buckets()
     namespace: dict = {
         '_daily_item_title': lambda kind: _TITLES[kind],
-        '_daily_bucket_name': lambda kind: _BUCKETS[kind],
+        '_daily_bucket_name': lambda kind: buckets[kind],
         '_wife_state': _wife_state,
     }
     _extract_assignment(CONSTANTS_PATH, 'DAILY_WIFE_KINDS', namespace)

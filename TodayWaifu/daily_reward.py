@@ -1,8 +1,9 @@
 """每日首次有效指令的产出：积分与好感度各发放一次。
 
 用一个按天的 marker 记录「今天是否已发过」，与每日记录同源落库，因此跨进程、
-跨重启都只发一次。marker 键按用户 + 机器人维度，不区分条目类型：用户今天先抽
-老婆还是先抽老公，都只在第一次拿到这份产出。
+跨重启都只发一次。marker 键按「性别组 + 用户 + 机器人」维度：同一天先抽老婆还是
+先抽老公各发一次，但同一个组内换游戏不会重复领取——老婆池与老公池各自组内互斥，
+一天最多各持有一个，因此这份产出每人在每组内也只有一次。
 """
 
 from __future__ import annotations
@@ -18,27 +19,28 @@ from .shared import (
     _load_daily_context,
     _save_daily_records,
 )
+from .constants import DAILY_WIFE_KINDS, DAILY_FAVOR_KINDS, DAILY_HUSBAND_KINDS
 
 # 每日发放标记所在桶：沿用 marker 语义，值为 True。
 _DAILY_REWARD_BUCKET = 'daily_rewards'
-# 带角色名的条目才发放好感度；萝莉/正太无角色名，不参与。
-# 老公按游戏分池后，每个池子都是独立条目，各自按角色名计好感度。
-_FAVOR_KINDS = (
-    'wife',
-    'husband',
-    'nte_husband',
-    'pgr_husband',
-    'endfield_husband',
-    'silver_husband',
-    'pgr',
-    'nte',
-)
+# 带角色名的条目才发放好感度；萝莉/正太无角色名，不参与。清单统一放在 constants，
+# 与离婚惩罚共用同一份，避免两处各写一份后漂移成「抽到加、离婚不扣」。
+_FAVOR_KINDS = DAILY_FAVOR_KINDS
+
+
+def _reward_group(kind: str) -> str:
+    """把池子归并成发奖组：老婆组与老公组各自每天一次，萝莉/正太仍是各自一次。"""
+    if kind in DAILY_HUSBAND_KINDS:
+        return 'husband_group'
+    if kind in DAILY_WIFE_KINDS:
+        return 'wife_group'
+    return kind
 
 
 def _reward_key(ev: Event, kind: str) -> str:
-    # 按「条目类型 + 用户」去重：四类带角色名的抽取各自发一次，互不挤占。
-    # 与 _rob_attempt_key 同风格，避免不同类型共用一个键。
-    return f'{kind}:{_user_key(ev)}'
+    # 按「发奖组 + 用户」去重。若按 kind 去重，用户换一个游戏再抽就能再领一次：
+    # 老婆组五个池 + 老公组五个池，一天最多能领 10 次，与「每人每天一份」矛盾。
+    return f'{_reward_group(kind)}:{_user_key(ev)}'
 
 
 async def _grant_daily_reward(ev: Event, kind: str, role_name: str) -> tuple[int, int]:
@@ -50,10 +52,12 @@ async def _grant_daily_reward(ev: Event, kind: str, role_name: str) -> tuple[int
     if not economy_enabled():
         return 0, 0
     key = _reward_key(ev, kind)
+    # 旧版本的标记是「kind:用户」；升级当天若不兼容读取，已经领过的用户会再领一次。
+    legacy_key = f'{kind}:{_user_key(ev)}'
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         bucket = context.setdefault(_DAILY_REWARD_BUCKET, {})
-        if bucket.get(key):
+        if bucket.get(key) or bucket.get(legacy_key):
             return 0, 0
         await _save_daily_records(ev, [(_DAILY_REWARD_BUCKET, key, True)])
 

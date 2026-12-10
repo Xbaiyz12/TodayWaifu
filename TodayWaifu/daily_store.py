@@ -21,7 +21,7 @@ from .state import _CONTEXT_REGISTRY, _DAILY_CONTEXT_CACHE
 from .domain import WifeRecord
 from .models import DailyWifeRecord
 from .senders import _is_valid_image_ref
-from .payloads import WifeData, CardState, DailyContext, RoleRecordValue
+from .payloads import WifeData, CardState, ContextKey, DailyContext, RoleRecordValue
 from .constants import LOG_PREFIX, DAILY_WIFE_KINDS, DAILY_HUSBAND_KINDS, ALL_DAILY_RECORD_KINDS, _daily_bucket_name
 from .display_name import name_from_event
 from .invalidation import _invalidate_status_cache
@@ -271,6 +271,25 @@ async def _delete_daily_record(ev: Event, bucket: str, user_key: str) -> None:
     _invalidate_status_cache()
 
 
+def _context_snapshot_day(context: DailyContext) -> str | None:
+    """取快照里记录自带的日子；出现多个不同日期时返回 None（按当前日期处理）。
+
+    每条记录落库时都写了 ``day``。零点前加载、零点后才保存时，快照里的记录全属于
+    前一天：若仍按保存时刻的日期写，昨天的整群记录会被复制成今天的初始数据，之后
+    所有人都被判「你今天已经有了」。
+    """
+    days: set[str] = set()
+    for bucket in context.values():
+        if not isinstance(bucket, dict):
+            continue
+        for record in bucket.values():
+            if isinstance(record, dict):
+                day = record.get('day')
+                if day:
+                    days.add(str(day))
+    return days.pop() if len(days) == 1 else None
+
+
 async def _save_daily_context(ev: Event, context: DailyContext) -> None:
     """以兼容路径整体提交上下文，成功后才发布新的内存快照。
 
@@ -279,6 +298,12 @@ async def _save_daily_context(ev: Event, context: DailyContext) -> None:
     """
     key = _daily_context_key(ev)
     snapshot = copy.deepcopy(context)
+    # 分片日期以快照里记录自带的 day 为准，而不是保存时刻的日期：前者与数据同源，
+    # 后者会在零点前后把昨天快照写进今天的分片。
+    record_day = _context_snapshot_day(context)
+    if record_day and record_day != key.day:
+        key = ContextKey(record_day, key.bot_id, key.group_id)
+        logger.warning(f'{LOG_PREFIX} 每日快照跨日写入，已按其自身日期归入 {record_day} 分片')
     await DailyWifeRecord.upsert_context(key.day, key.bot_id, key.group_id, snapshot)
     _CONTEXT_REGISTRY.put(key, snapshot)
     _DAILY_CONTEXT_CACHE[key.cache_key] = (key.day, snapshot)

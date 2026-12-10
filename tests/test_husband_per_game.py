@@ -52,6 +52,41 @@ def _literal(path: Path, name: str) -> object:
     raise AssertionError(f'{path.name} 里没有 {name}')
 
 
+def _pool_groups(wife_kinds: tuple[str, ...], husband_kinds: tuple[str, ...]) -> dict:
+    """执行 daily_store 里构造 `_DAILY_POOL_GROUPS` 的语句，取真实分组。
+
+    此前测试自己拼了一份「老婆一组、老公一组」：把真实分组改成两者同组，
+    这组互斥测试照样全绿，等于没测。
+    """
+    tree = ast.parse(_source(STORE))
+    nodes: list[ast.stmt] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            targets = []
+        if any(isinstance(target, ast.Name) and target.id == '_DAILY_POOL_GROUPS' for target in targets):
+            nodes.append(node)
+        elif (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr == 'update'
+            and isinstance(node.value.func.value, ast.Name)
+            and node.value.func.value.id == '_DAILY_POOL_GROUPS'
+        ):
+            nodes.append(node)
+    if not nodes:
+        raise AssertionError('daily_store.py 里找不到 _DAILY_POOL_GROUPS 的构造语句')
+    module = ast.Module(body=nodes, type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {'DAILY_WIFE_KINDS': wife_kinds, 'DAILY_HUSBAND_KINDS': husband_kinds}
+    exec(compile(module, str(STORE), 'exec'), namespace)  # noqa: S102
+    return namespace['_DAILY_POOL_GROUPS']
+
+
 def _function(path: Path, name: str, namespace: dict) -> object:
     tree = ast.parse(_source(path))
     node = next(
@@ -103,6 +138,18 @@ class HusbandTargetIsolationTests(unittest.TestCase):
         # 共用对照表或图堆会让同名男角色跨游戏串图，这正是本次拆分要解决的问题
         self.assertEqual(len(set(maps)), len(maps))
         self.assertEqual(len(set(piles)), len(piles))
+
+    def test_husband_bucket_names_are_pinned(self) -> None:
+        # 只查「互不重复」挡不住两个桶互换：换过之后名字仍唯一，历史记录却全串了。
+        expected = {
+            'husband': 'husbands',
+            'nte_husband': 'nte_husbands',
+            'pgr_husband': 'pgr_husbands',
+            'endfield_husband': 'endfield_husbands',
+            'silver_husband': 'silver_husbands',
+        }
+        for kind, bucket in expected.items():
+            self.assertEqual(self.kinds.daily_kind_metadata(kind).bucket, bucket, kind)
 
     def test_command_words_never_shadow_across_games(self) -> None:
         self.assertEqual(self.targets.command_conflicts(), {})
@@ -193,8 +240,8 @@ class HusbandPoolExclusionTests(unittest.IsolatedAsyncioTestCase):
         all_kinds = (*wife_kinds, *kinds.DAILY_HUSBAND_KINDS)
         buckets = {kind: kinds.daily_kind_metadata(kind).bucket for kind in all_kinds}
         self.context = {bucket: {} for bucket in buckets.values()}
-        self.pool_groups = {kind: wife_kinds for kind in wife_kinds}
-        self.pool_groups.update({kind: kinds.DAILY_HUSBAND_KINDS for kind in kinds.DAILY_HUSBAND_KINDS})
+        # 取自 daily_store 的真实分组，而不是测试自己拼一份
+        self.pool_groups = _pool_groups(wife_kinds, kinds.DAILY_HUSBAND_KINDS)
 
         async def load_context(ev):
             return self.context
