@@ -525,6 +525,20 @@ def _has_active_wife(raw: object) -> bool:
     return isinstance(raw, dict) and bool(raw.get('name')) and _wife_state(raw) == 'owned'
 
 
+def _active_safe_wife(context: DailyContext, user_key: str) -> RoleRecordValue | None:
+    """返回用户当天持有的补偿老婆记录（被抢后重抽的那一个），没有则返回 None。
+
+    补偿记录只存在 `safe_wives` 桶里，不占任何池桶，因此 `_daily_bucket_name` 查不到它。
+    凡是「用户今天到底有没有老婆」的判断都必须先问这里：漏问的话，被抢过的用户会被当成
+    「没有老婆」——他明明看得见自己有一个带「(补)」后缀的老婆，却换不掉、锁不上、送不出。
+    """
+    safe = context.get('safe_wives')
+    if not isinstance(safe, dict):
+        return None
+    raw = safe.get(user_key)
+    return raw if _has_active_wife(raw) else None
+
+
 async def _get_existing_daily_record(ev: Event, user_id: str | int, kind: str = 'wife') -> WifeRecord | None:
     """读取用户当日在指定模式下的记录，无记录或记录不可用时返回 None。"""
     context = await _load_daily_context(ev)

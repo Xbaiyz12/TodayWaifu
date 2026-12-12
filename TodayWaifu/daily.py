@@ -547,7 +547,11 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
                 bot,
                 safe_wife.to_role(),
                 safe_wife.image,
-                text=f'你的{wife_name}已经被{stolen_by_name}抢走了…\n但你迎来了新的{title}{safe_wife.name}！',
+                text=(
+                    f'你的{wife_name}已经被{stolen_by_name}抢走了…\n'
+                    f'但你迎来了新的{title}{safe_wife.name}！\n'
+                    f'（补偿来的{title}不会被抢、也不能送出；想换就发「换老婆」）'
+                ),
                 user_id=ev.user_id,
                 is_group=ev.group_id is not None,
             )

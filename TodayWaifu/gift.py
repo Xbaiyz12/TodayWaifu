@@ -33,6 +33,7 @@ from .shared import (
     name_from_event,
     _group_held_kind,
     _has_active_wife,
+    _active_safe_wife,
     _daily_item_title,
     _record_from_dict,
     _daily_bucket_name,
@@ -215,6 +216,10 @@ async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
 
     state = _wife_state(giver_data)
     if state == 'lost_stolen':
+        if _active_safe_wife(context, giver_id) is not None:
+            # 手里拿的是补偿老婆：它只存在 safe_wives 里，赠送链路取的是池桶记录，
+            # 放行会把「已被抢走的那条」当成赠送对象，故拦下并说明原因。
+            return await _safe_send(bot, f'你现在这个{title}是「被抢补偿」来的，不能送出哦~')
         return await _safe_send(bot, f'你的{title}已经被抢走了，没有{title}可以送了~')
     if state == 'lost_gifted':
         return await _safe_send(bot, f'你今天已经把{title}送出去了~')

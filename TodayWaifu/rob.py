@@ -41,6 +41,7 @@ from .shared import (
     _cfg_probability,
     _group_held_kind,
     _has_active_wife,
+    _active_safe_wife,
     _daily_item_title,
     _record_from_dict,
     _daily_bucket_name,
@@ -308,7 +309,12 @@ async def _rob_daily_attempt(bot: Bot, ev: Event, kind: str = 'wife') -> None:
 
         # 拒绝原因按优先级互斥判定：条件互不重叠，一旦命中即短路，避免同时消耗次数
         if _wife_state(target_data) != 'owned':
-            refusal = f'对方的{title}已经不在身边了，抢不到了哦~'
+            # 被抢的人当天会领到一张「补偿」老婆：它不进池桶，人却确实持有。此时说
+            # 「已经不在身边」既不准确，也没告诉用户补偿记录按规则不参与抢夺。
+            if kind == 'wife' and _active_safe_wife(context, target_key) is not None:
+                refusal = f'对方这个{title}是「被抢补偿」来的，不参与抢夺哦~'
+            else:
+                refusal = f'对方的{title}已经不在身边了，抢不到了哦~'
         elif locked_source is None:
             refusal = f'对方的{title}已经不在身边了，抢不到了哦~'
         elif _is_untouchable_wife(target_data):
@@ -599,8 +605,12 @@ async def _send_lock_wife(bot: Bot, ev: Event) -> None:
         context = await _load_daily_context(ev)
         current = context[_daily_bucket_name('wife')].get(user_key)
 
-        if _wife_state(current) != 'owned':
-            refusal = '你今天还没有老婆，先抽一个再锁定吧～'
+        if not _has_active_wife(current):
+            if _active_safe_wife(context, user_key) is not None:
+                # 补偿老婆本来就不参与抢夺，锁定也只是白扣 50 分，得把原因说清楚。
+                refusal = '你现在的老婆是「被抢补偿」来的，本来就不会被抢，不需要锁定哦～'
+            else:
+                refusal = '你今天还没有老婆，先抽一个再锁定吧～'
         elif _has_card(context, user_key, 'locked'):
             refusal = '你今天已经锁定老婆了，无需重复锁定。'
 
@@ -622,7 +632,7 @@ async def _send_lock_wife(bot: Bot, ev: Event) -> None:
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         current = context[_daily_bucket_name('wife')].get(user_key)
-        stable = _wife_state(current) == 'owned' and not _has_card(context, user_key, 'locked')
+        stable = _has_active_wife(current) and not _has_card(context, user_key, 'locked')
         if stable:
             _get_card_state(context, user_key)['locked'] = True
             await _save_daily_context(ev, context)

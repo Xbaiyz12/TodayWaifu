@@ -22,6 +22,7 @@ from .shared import (
     _safe_send,
     divorce_sv,
     _wife_state,
+    _active_safe_wife,
     _daily_item_title,
     _daily_bucket_name,
     _daily_context_lock,
@@ -459,6 +460,9 @@ REROLL_COMMANDS = ('换老婆', '换今日老婆', '重新抽老婆', '换个老
 async def _send_reroll_wife(bot: Bot, ev: Event) -> None:
     """换老婆：删当前记录 + 扣积分 + 重抽。
 
+    「当前记录」可能是池桶里的那条，也可能是被抢后补偿到 ``safe_wives`` 的那条：
+    后者不占任何池桶，只查 ``_daily_bucket_name('wife')`` 会把它判成「今天还没有老婆」。
+
     校验分两段：锁外先做「有没有老婆 / 候选池是否可用 / 余额是否足够」的快速判定与扣费，
     锁内再复核一次状态才真正删除。复核不可省略——扣费与删除之间的窗口足够让老婆被抢走
     或被送出，此时删除会抹掉留痕并绕过补偿重抽的限制。
@@ -470,8 +474,12 @@ async def _send_reroll_wife(bot: Bot, ev: Event) -> None:
     context = await _load_daily_context(ev)
     bucket = _daily_bucket_name('wife')
     current = context[bucket].get(user_key)
+    # 补偿老婆（被抢后重抽的那一个）不落池桶：只查 wives 会把它当成「没有老婆」，
+    # 用户看得见自己有个带「(补)」后缀的老婆却换不掉，只能先离婚再抽——一步的活变两步。
+    safe_current = _active_safe_wife(context, user_key)
 
-    if not isinstance(current, dict) or _wife_state(current) != 'owned':
+    held = isinstance(current, dict) and _wife_state(current) == 'owned'
+    if not held and safe_current is None:
         return await _safe_send(bot, '你今天还没有老婆，先抽一个再换吧～')
 
     # 候选池为空时重抽必然失败，必须先拦在扣费之前，否则用户既扣分又丢老婆。
@@ -498,9 +506,16 @@ async def _send_reroll_wife(bot: Bot, ev: Event) -> None:
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
         current = context[bucket].get(user_key)
-        if isinstance(current, dict) and _wife_state(current) == 'owned':
+        safe_current = _active_safe_wife(context, user_key)
+        held = isinstance(current, dict) and _wife_state(current) == 'owned'
+        if held or safe_current is not None:
             # 删除记录而非标记离婚，使 _send_daily_wife 走新建分支。
-            await _save_daily_records(ev, [], deletes=[(bucket, user_key)])
+            deletes: list[tuple[str, str]] = [(bucket, user_key)]
+            if safe_current is not None:
+                # 补偿老婆要连同「被抢」的旧记录一起清掉：只删 safe_wives 的话，重抽仍会
+                # 命中补偿分支，用户花了积分换来的又是一个「(补)」，白花钱。
+                deletes.append(('safe_wives', user_key))
+            await _save_daily_records(ev, [], deletes=deletes)
             removed = True
 
     if not removed:
