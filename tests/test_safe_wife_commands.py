@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import logging
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
@@ -27,7 +28,7 @@ GIFT_PATH = ROOT / 'TodayWaifu' / 'gift.py'
 
 USER = '30002'
 # 只保留被测代码实际用到的桶名，其余按需在用例里补齐。
-BUCKETS = {'wife': 'wives'}
+BUCKETS = {'wife': 'wives', 'loli': 'lolis'}
 
 
 def _extract(path: Path, names: tuple[str, ...], namespace: dict[str, object], *, drop_imports: bool = False) -> None:
@@ -229,6 +230,62 @@ class LockSafeWifeTests(unittest.IsolatedAsyncioTestCase):
 
         mocks['spend'].assert_not_awaited()
         self.assertIn('还没有老婆', mocks['safe_send'].await_args.args[1])
+
+
+class GiftKindBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    """补偿只存在于老婆池：萝莉/正太/老公被判成 lost_stolen 时不能套用老婆的补偿文案。
+
+    可达路径：抽萝莉 → 萝莉被抢（池桶留痕 lost_stolen，萝莉不在互斥组，不影响抽老婆）
+    → 抽老婆 → 老婆被抢 → safe_wives 出现补偿记录。此时「送萝莉」命中的仍是萝莉的
+    留痕记录，与那张补偿老婆毫无关系，旧实现却会回「你现在这个萝莉是被抢补偿来的」。
+    """
+
+    def _build(self, context: dict[str, dict[str, object]]) -> tuple[dict[str, object], AsyncMock]:
+        safe_send = AsyncMock()
+        namespace = _store_helpers()
+        namespace.update(
+            {
+                '_daily_pool_label': lambda kind: '萝莉' if kind == 'loli' else '老婆',
+                '_gift_available': lambda kind: True,
+                'logger': logging.getLogger('test_safe_wife_commands'),
+                'LOG_PREFIX': '[test]',
+                '_get_event_target_user_id': lambda ev: '40001',
+                '_user_key': lambda ev, user_id=None: str(user_id or ev.user_id),
+                '_load_daily_context': AsyncMock(return_value=context),
+                '_group_held_kind': lambda context, key, kind: None,
+                '_get_existing_daily_record': AsyncMock(return_value=object()),
+                '_daily_bucket_name': lambda kind: BUCKETS[kind],
+                '_safe_send': safe_send,
+                'DAILY_HUSBAND_KINDS': (),
+                'Bot': object,
+                'Event': object,
+            }
+        )
+        _extract(GIFT_PATH, ('_send_gift_daily',), namespace, drop_imports=True)
+        return namespace, safe_send
+
+    async def test_lost_loli_is_not_reported_as_compensation(self) -> None:
+        # 萝莉被抢留痕 + 另一张补偿老婆并存：文案必须说的是萝莉被抢，不能扯到补偿
+        context: dict[str, dict[str, object]] = {
+            'lolis': {USER: {'name': '小萝莉', 'stolen_by': '999', 'stolen_by_name': '抢的人'}},
+            'safe_wives': {USER: {'name': '守岸人', 'safe': True}},
+        }
+        namespace, safe_send = self._build(context)
+
+        await namespace['_send_gift_daily'](object(), _ev(), 'loli')
+
+        message = safe_send.await_args.args[1]
+        self.assertNotIn('补偿', message, '萝莉的补偿机制不存在，不能套用老婆的文案')
+        self.assertIn('已经被抢走了', message)
+
+    async def test_wife_pool_still_reports_compensation(self) -> None:
+        namespace, safe_send = self._build(_stolen_with_safe())
+
+        await namespace['_send_gift_daily'](object(), _ev(), 'wife')
+
+        message = safe_send.await_args.args[1]
+        self.assertIn('补偿', message)
+        self.assertIn('不能送出', message)
 
 
 def _find_if(node: ast.AST, predicate: object) -> ast.If:

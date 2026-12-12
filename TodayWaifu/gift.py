@@ -216,7 +216,10 @@ async def _send_gift_daily(bot: Bot, ev: Event, kind: str = 'wife') -> None:
 
     state = _wife_state(giver_data)
     if state == 'lost_stolen':
-        if _active_safe_wife(context, giver_id) is not None:
+        # 补偿机制只存在于老婆池（每日抽取里只有 mode == 'wife' 才发补偿）：萝莉/正太/
+        # 老公被判成 lost_stolen 时，用户手里那张 safe 记录是另一个池的老婆，与当前条目
+        # 无关。不按 kind 限定就会把「抢走」误报成「补偿」，用户会以为自己还有救。
+        if kind == 'wife' and _active_safe_wife(context, giver_id) is not None:
             # 手里拿的是补偿老婆：它只存在 safe_wives 里，赠送链路取的是池桶记录，
             # 放行会把「已被抢走的那条」当成赠送对象，故拦下并说明原因。
             return await _safe_send(bot, f'你现在这个{title}是「被抢补偿」来的，不能送出哦~')
