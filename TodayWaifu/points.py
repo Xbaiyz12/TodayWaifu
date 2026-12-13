@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from sqlalchemy.exc import SQLAlchemyError
 
 from gsuid_core.logger import logger
@@ -57,6 +59,19 @@ async def _get_balance(user_id: str, bot_id: str) -> int:
     except _POINTS_ERRORS as exc:
         logger.warning(f'{LOG_PREFIX} 查询积分失败 user={user_id}: {exc!r}')
         raise RuntimeError('查询积分失败，请稍后再试') from exc
+
+
+async def _get_points_map(user_ids: Iterable[str], bot_id: str) -> dict[str, int]:
+    """批量查询若干用户的积分余额；返回的字典只含有记录的用户，缺省按 0 分处理。
+
+    与 _get_balance 保持同一错误约定：数据库异常收敛成 RuntimeError，由调用方把消息
+    转达给用户，避免「查不了」表现成「没反应」。
+    """
+    try:
+        return await DailyWifePoints.get_points_map(list(user_ids), bot_id)
+    except _POINTS_ERRORS as exc:
+        logger.warning(f'{LOG_PREFIX} 批量查询积分失败 bot={bot_id}: {exc!r}')
+        raise RuntimeError('查询积分排行失败，请稍后再试') from exc
 
 
 async def _spend_points(user_id: str, bot_id: str, cost: int) -> bool:

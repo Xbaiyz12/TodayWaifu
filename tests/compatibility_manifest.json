@@ -787,6 +787,11 @@
       "decorator": "image_upload_sv.on_command(('上传战双老婆图片', '战双老婆上传图片'), block=True)"
     },
     {
+      "file": "TodayWaifu/points_rank.py",
+      "function": "points_rank",
+      "decorator": "points_view_sv.on_fullmatch(('积分排行', '积分排名', '积分排行榜', '积分榜'), block=True, to_ai='查询本群积分排行与自己在本群的名次（只统计当前群成员，最多显示前 10 名）。\\n    当用户问“积分排行”“积分榜”“谁积分最高”“我排第几”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询本群积分排行与自己在本群的名次'], aliases=['今日老婆·积分排行', '今日老婆·积分榜'])"
+    },
+    {
       "file": "TodayWaifu/review.py",
       "function": "review_approve",
       "decorator": "review_sv.on_fullmatch(('同意上传', '通过上传', '上传通过'), block=True)"

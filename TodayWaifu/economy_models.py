@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from sqlmodel import Field, col, select
 from sqlalchemy import UniqueConstraint
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +28,10 @@ LOG_PREFIX = '[鸣潮今日老婆]'
 # 表里存的是绝对值，但「没建行」本身就代表默认值，因此读取时回落到 80 而不是 0，
 # 也不必为了这个默认值给每个「用户 × 角色」组合预先写一行。
 DEFAULT_FAVOR = 80
+
+# 批量取余额时单条 SQL 的 IN 参数上限取决于 SQLite 的编译选项（旧版本只有 999），
+# 而群成员可能上千，故分批查询；400 既留够余量，也不会把正常的群拆成太多轮。
+_POINTS_QUERY_BATCH = 400
 
 
 class DailyWifePoints(BaseModel, table=True):
@@ -83,6 +89,29 @@ class DailyWifePoints(BaseModel, table=True):
         row.points -= cost
         session.add(row)
         return True
+
+    @classmethod
+    @with_read_session
+    async def get_points_map(
+        cls, session: AsyncSession, user_ids: Iterable[str], bot_id: str
+    ) -> dict[str, int]:
+        """批量读取若干用户在同一个机器人下的余额；无记录的 ID 不出现，等价于 0 分。
+
+        分片查询而非一次 ``IN (...)``：SQLite 的绑定参数上限由编译选项决定，旧版本只有
+        999，群成员上千时单次查询会直接抛错。分片后每批最多 ``_POINTS_QUERY_BATCH`` 个参数。
+        """
+        ids = list(dict.fromkeys(str(user_id) for user_id in user_ids if str(user_id).strip()))
+        balances: dict[str, int] = {}
+        for start in range(0, len(ids), _POINTS_QUERY_BATCH):
+            chunk = ids[start : start + _POINTS_QUERY_BATCH]
+            stmt = select(col(cls.user_id), col(cls.points)).where(
+                col(cls.bot_id) == bot_id,
+                col(cls.user_id).in_(chunk),
+            )
+            result = await session.execute(stmt)
+            for user_id, value in result.all():
+                balances[str(user_id)] = int(value or 0)
+        return balances
 
 
 class DailyWifeFavor(BaseModel, table=True):
