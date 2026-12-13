@@ -74,6 +74,24 @@ async def _get_points_map(user_ids: Iterable[str], bot_id: str) -> dict[str, int
         raise RuntimeError('查询积分排行失败，请稍后再试') from exc
 
 
+async def _get_top_points(bot_id: str, limit: int) -> list[tuple[str, int]]:
+    """取该机器人下余额最高的若干行（全服总榜）；库异常同样收敛成 RuntimeError。"""
+    try:
+        return await DailyWifePoints.get_top_points(bot_id, limit)
+    except _POINTS_ERRORS as exc:
+        logger.warning(f'{LOG_PREFIX} 查询积分总榜失败 bot={bot_id}: {exc!r}')
+        raise RuntimeError('查询积分排行失败，请稍后再试') from exc
+
+
+async def _count_users_above(bot_id: str, points: int) -> int:
+    """数出余额严格高于给定值的人数；库异常收敛成 RuntimeError。"""
+    try:
+        return await DailyWifePoints.count_users_above(bot_id, points)
+    except _POINTS_ERRORS as exc:
+        logger.warning(f'{LOG_PREFIX} 统计积分名次失败 bot={bot_id}: {exc!r}')
+        raise RuntimeError('查询积分排行失败，请稍后再试') from exc
+
+
 async def _spend_points(user_id: str, bot_id: str, cost: int) -> bool:
     """扣减积分，余额不足或写库失败时返回 False。
 

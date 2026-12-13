@@ -1,47 +1,94 @@
-"""「积分排行」指令：本群成员的积分名次。
+"""「积分排行」指令：本群名次与全服总榜。
 
 积分按「用户 × 机器人」存储、表里没有群维度（见 `economy_models.DailyWifePoints`），
-所以「本群排行」只能由「当前机器人的积分行 ∩ 本群成员名单」得来。只统计本群成员：
-把跨群的全局榜摊到群里，既会让本群看到一串陌生 ID 和陌生余额，也等于把别群用户
-的积分公示给了不相干的人。
+所以两个榜单的取数方式不同：
 
-榜单只列前 `_RANK_LIMIT` 名，并单独给出自己的名次——大群里把几百人全列出来没人看，
-而「我第几」才是每个人真正关心的事。
+- **本群榜**：「当前机器人的积分行 ∩ 本群成员名单」的交集。只统计本群成员，否则会把
+  别群的陌生 ID 与余额摊到本群——既没意义，也等于把他人积分公示给不相干的人。
+- **全服榜**：直接按余额降序取前 N 行，全部群一起排。它不依赖任何群名单，也不需要
+  本群有人发过言，因此不受「成员名单为空」的限制。
+
+两个榜都只列前 `_RANK_LIMIT` 名，并额外给出「我第几」——大群里把几百人全列出来没人
+看，而自己的名次才是每个人真正关心的事。
+
+输出统一渲染成卡片图（见 `points_card`）：文字榜单在群里会被刷走，20 行挤在一条消息里
+更难扫读。
 """
 
 from __future__ import annotations
 
+import asyncio
+from functools import partial
 from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from gsuid_core.logger import logger
+from gsuid_core.utils.database.models import CoreUser
 
 from .paths import _user_key
-from .points import daily_points, _get_points_map, economy_enabled
-from .shared import Bot, Event, _safe_send, points_view_sv, daily_subcommand_sv
-from .members import _load_group_member_candidates
-from .display_name import name_from_event
+from .points import (
+    _get_balance,
+    daily_points,
+    _get_points_map,
+    _get_top_points,
+    economy_enabled,
+    _count_users_above,
+)
+from .shared import (
+    Bot,
+    Event,
+    _safe_send,
+    run_blocking,
+    _image_message,
+    points_view_sv,
+    _fit_channel_image,
+    daily_subcommand_sv,
+)
+from .members import _resolve_member_avatar, _download_member_avatar, _load_group_member_candidates
+from .constants import LOG_PREFIX
+from .points_card import RankEntry, render_rank_card
+from .display_name import usable_name, name_from_event, placeholder_name
 
-# 榜单展示的名额。10 名约一屏，再多没人往下看。
-_RANK_LIMIT = 10
-# 昵称展示上限：群名片最长可达数十字，原样打印会把每条记录撑成两行。
-_RANK_NAME_LIMIT = 12
+# 榜单展示的名额。20 名约一屏半，再多就开始出现「下面没人看」的长尾。
+_RANK_LIMIT = 20
+
+# 头像并发与总预算：20 张头像串行下载最多 2 分多钟，用户等到的是「机器人很久没反应」。
+# 并发 5 路把时间压到 4 轮，总预算 8 秒——超时的那几张退回首字圆，不拖累整张卡片。
+_AVATAR_CONCURRENCY = 5
+_AVATAR_BUDGET_SECONDS = 8.0
+
+_RANK_FOOTER = 'TODAY WAIFU · 积分跨群共用'
 
 
 @dataclass(frozen=True)
 class RankRow:
-    """榜单的一行：用户、展示名、余额与名次。"""
+    """榜单的一行：用户、展示名、余额与名次。
+
+    `avatar` 是头像**来源**（平台上报的 http 地址或空），不是字节：抓取推迟到确定上榜
+    之后，落榜的用户不该产生任何网络请求。
+    """
 
     user_id: str
     name: str
     points: int
     rank: int
+    avatar: str = ''
 
 
-def _rank_rows(points: dict[str, int], names: dict[str, str]) -> list[RankRow]:
+def _rank_rows(
+    points: Mapping[str, int],
+    names: Mapping[str, str],
+    avatars: Mapping[str, str] | None = None,
+) -> list[RankRow]:
     """把「用户 → 余额」整理成按余额降序、名次连续的榜单；0 分不上榜。
 
     同分同名次，其后的名次按「前面有多少人」续编（1、1、3）：名次回答的是「有多少人
     在我前面」，而不是「我在列表里的第几行」——并列时硬排出 2、3 名，等于给用户一个
     并不存在的胜负。
     """
+    sources = avatars or {}
     entries = [
         (user_id, names.get(user_id) or user_id, value)
         for user_id, value in points.items()
@@ -55,44 +102,125 @@ def _rank_rows(points: dict[str, int], names: dict[str, str]) -> list[RankRow]:
     previous_rank = 0
     for position, (user_id, name, value) in enumerate(entries, start=1):
         rank = previous_rank if value == previous_points else position
-        rows.append(RankRow(user_id=user_id, name=name, points=value, rank=rank))
+        rows.append(
+            RankRow(user_id=user_id, name=name, points=value, rank=rank, avatar=sources.get(user_id, ''))
+        )
         previous_points = value
         previous_rank = rank
     return rows
 
 
-def _clip_name(name: str) -> str:
-    """截断过长昵称；截到上限后补省略号，至少保证人还认得出是谁。"""
-    text = str(name or '').strip()
-    if len(text) <= _RANK_NAME_LIMIT:
-        return text
-    return f'{text[: _RANK_NAME_LIMIT - 1]}…'
+def _empty_hint(daily_reward: int, scope: str = '本群') -> str:
+    """空榜的说明：指向「怎么得到第一分」，而不是给一张空图。"""
+    return (
+        f'{scope}还没有人拿到积分～\n'
+        f'每天第一次抽卡会发放 {daily_reward} 分（老婆、老公、萝莉、正太各一次）。'
+    )
 
 
-def _format_rank(rows: list[RankRow], me_id: str, daily_reward: int) -> str:
-    """把榜单渲染成一条消息；自己不在前 N 名时单列一行说明名次。"""
-    if not rows:
-        return (
-            '本群还没有人拿到积分～\n'
-            f'每天第一次抽卡会发放 {daily_reward} 分（老婆、老公、萝莉、正太各一次）。'
-        )
-    header = f'本群积分排行（共 {len(rows)} 人上榜'
-    header += f'，显示前 {_RANK_LIMIT} 名）' if len(rows) > _RANK_LIMIT else '）'
-    lines = [header]
-    for row in rows[:_RANK_LIMIT]:
-        mark = ' ← 你' if row.user_id == me_id else ''
-        lines.append(f'{row.rank}. {_clip_name(row.name)} {row.points} 分{mark}')
+def _board_note(rows: Sequence[RankRow], me_id: str, daily_reward: int) -> str:
+    """本群榜底部那句「我第几」；自己已在前 N 名时为空的（行内已有高亮）。"""
     position = next((index for index, row in enumerate(rows, start=1) if row.user_id == me_id), None)
     if position is None:
-        lines.append(f'你还没有积分，先去抽一个吧～（每天首次抽卡 +{daily_reward}）')
-    elif position > _RANK_LIMIT:
+        return f'你还没有积分，先去抽一个吧～（每天首次抽卡 +{daily_reward}）'
+    if position > _RANK_LIMIT:
         mine = rows[position - 1]
-        lines.append(f'你的名次：第 {mine.rank} 名（{mine.points} 分）')
-    return '\n'.join(lines)
+        return f'你的名次：第 {mine.rank} 名（{mine.points:,} 分）'
+    return ''
+
+
+def _global_note(me_id: str, top_ids: Sequence[str], balance: int, rank: int, daily_reward: int) -> str:
+    """全服榜底部的「我第几」。
+
+    名次由 `count_users_above` 现算而不是从 top 里找：全服榜外的用户不在前 N 行里，
+    数「有多少人严格高于我」+1 与榜单口径完全一致（同分并列）。
+    """
+    if me_id in top_ids:
+        return ''
+    if balance <= 0:
+        return f'你还没有积分，先去抽一个吧～（每天首次抽卡 +{daily_reward}）'
+    return f'你的名次：第 {rank} 名（{balance:,} 分）'
+
+
+async def _fetch_avatars(rows: Sequence[RankRow]) -> dict[str, bytes]:
+    """并发抓取上榜者的头像字节；取不到或超时的行留空，渲染层退回首字圆。
+
+    必须并发且带总预算：串行 20 张、每张最多两轮重试，用户要等两分多钟才看到图。
+    超出预算的任务只取消等待，不强杀线程——底层下载已经付了网络开销，硬中断反而
+    拿不到结果；这里只要「这张头像这次不用」。
+    """
+    if not rows:
+        return {}
+    semaphore = asyncio.Semaphore(_AVATAR_CONCURRENCY)
+
+    async def fetch(row: RankRow) -> tuple[str, bytes | None]:
+        url = _resolve_member_avatar(row.user_id, row.avatar)
+        if not url:
+            return row.user_id, None
+        async with semaphore:
+            return row.user_id, await run_blocking(_download_member_avatar, url)
+
+    tasks = {asyncio.create_task(fetch(row)): row.user_id for row in rows}
+    done, pending = await asyncio.wait(tasks, timeout=_AVATAR_BUDGET_SECONDS)
+    for task in pending:
+        task.cancel()
+
+    avatars: dict[str, bytes] = {}
+    for task in done:
+        try:
+            user_id, data = task.result()
+        except asyncio.CancelledError:
+            continue
+        except Exception as exc:  # noqa: BLE001 - 头像只是装饰，任何异常都不该毁掉整张榜
+            logger.debug(f'{LOG_PREFIX} 获取榜单头像失败: {exc!r}')
+            continue
+        if data:
+            avatars[user_id] = data
+    return avatars
+
+
+async def _send_rank_image(
+    bot: Bot,
+    *,
+    title: str,
+    subtitle: str,
+    rows: Sequence[RankRow],
+    me_id: str,
+    note: str = '',
+) -> None:
+    """把前 N 行渲染成卡片并发送：抓头像 → 排版 → 按通道压缩 → 发送。"""
+    top = list(rows[:_RANK_LIMIT])
+    avatars = await _fetch_avatars(top)
+    entries = [
+        RankEntry(
+            rank=row.rank,
+            name=row.name,
+            points=row.points,
+            is_me=row.user_id == me_id,
+            avatar=avatars.get(row.user_id),
+        )
+        for row in top
+    ]
+    data = await run_blocking(
+        partial(
+            render_rank_card,
+            title=title,
+            subtitle=subtitle,
+            rows=entries,
+            footer=_RANK_FOOTER,
+            me_note=note,
+        )
+    )
+    # 与帮助图同一套判定：官机上压不进上限的图送进上传接口会触发 5 次重试、白等 60 秒，
+    # 不如明说这一张没发出来。卡片通常只有几百 KB，这条分支实际不会走到。
+    fitted = await _fit_channel_image(data, bot)
+    if fitted is None:
+        return await _safe_send(bot, '排行图超过了官方机器人能发的体积上限，本次没有发出来~')
+    await _safe_send(bot, await _image_message(fitted))
 
 
 async def _send_points_rank(bot: Bot, ev: Event) -> None:
-    """排行榜主流程：群聊校验 → 取成员名单 → 批量取分 → 排序渲染。"""
+    """本群榜：群聊校验 → 取成员名单 → 批量取分 → 排序渲染。"""
     # 与「我的积分」同样的理由：私聊里没有「本群」可言，而排行本身就是按群算的。
     if not ev.group_id:
         return await _safe_send(bot, '「积分排行」只能在群里用：排行是按群统计的。')
@@ -108,6 +236,7 @@ async def _send_points_rank(bot: Bot, ev: Event) -> None:
 
     me_id = _user_key(ev)
     names = {member.user_id: member.name for member in members}
+    avatars = {member.user_id: member.avatar for member in members}
     # 自己一定参与统计：成员名单有 60 秒缓存，刚进群发第一条消息时自己可能还不在名单里，
     # 而「我的名次」正是用户第一眼看的那一行。
     names.setdefault(me_id, name_from_event(ev))
@@ -118,13 +247,89 @@ async def _send_points_rank(bot: Bot, ev: Event) -> None:
         # _get_points_map 已把数据库异常收敛成用户可读的 RuntimeError，直接转达即可。
         return await _safe_send(bot, str(exc))
 
-    await _safe_send(bot, _format_rank(_rank_rows(points, names), me_id, daily_points()))
+    rows = _rank_rows(points, names, avatars)
+    if not rows:
+        return await _safe_send(bot, _empty_hint(daily_points()))
+
+    total = len(rows)
+    subtitle = f'本群共 {total} 人上榜' + (f' · 显示前 {_RANK_LIMIT} 名' if total > _RANK_LIMIT else '')
+    await _send_rank_image(
+        bot,
+        title='本群积分排行',
+        subtitle=subtitle,
+        rows=rows,
+        me_id=me_id,
+        note=_board_note(rows, me_id, daily_points()),
+    )
+
+
+async def _resolve_global_names(user_ids: Sequence[str], me_id: str, ev: Event) -> dict[str, str]:
+    """全服榜的展示名：CoreUser 昵称 → 事件（仅自己）→ ID 占位。
+
+    这里不能像本群榜那样读成员名单——上榜的人可能散在别的群，本群名单里根本没有他。
+    昵称查询失败时降级为 ID 占位，榜单本身照常出图。
+    """
+    names: dict[str, str] = {}
+    try:
+        fetched = await CoreUser.get_names_by_ids(list(user_ids))
+    except SQLAlchemyError as exc:
+        logger.warning(f'{LOG_PREFIX} 查询全服榜昵称失败: {exc}')
+        fetched = {}
+    for user_id in user_ids:
+        name = usable_name(fetched.get(user_id), user_id)
+        if not name and user_id == me_id:
+            name = usable_name(name_from_event(ev), user_id)
+        names[user_id] = name or placeholder_name(user_id)
+    return names
+
+
+async def _send_global_rank(bot: Bot, ev: Event) -> None:
+    """全服总榜：所有群一起排，不依赖本群成员名单。"""
+    if not economy_enabled():
+        return await _safe_send(bot, '本插件的积分功能已关闭，暂时无法查看排行。')
+
+    try:
+        top = await _get_top_points(ev.bot_id, _RANK_LIMIT)
+    except RuntimeError as exc:
+        return await _safe_send(bot, str(exc))
+    if not top:
+        return await _safe_send(bot, _empty_hint(daily_points(), scope='全服'))
+
+    me_id = _user_key(ev)
+    top_ids = [user_id for user_id, _ in top]
+    names = await _resolve_global_names(top_ids, me_id, ev)
+    points = dict(top)
+    rows = _rank_rows(points, names)
+
+    note = ''
+    if me_id not in top_ids:
+        try:
+            balance = await _get_balance(me_id, ev.bot_id)
+            if balance > 0:
+                rank = await _count_users_above(ev.bot_id, balance) + 1
+                note = _global_note(me_id, top_ids, balance, rank, daily_points())
+            else:
+                note = _global_note(me_id, top_ids, 0, 0, daily_points())
+        except RuntimeError as exc:
+            # 名次算不出来不该拖累榜单本身：先出榜，底部明说这次取不到名次——
+            # 不能让「查询失败」伪装成「你还没有积分」，那会把用户引向错误结论。
+            logger.warning(f'{LOG_PREFIX} 计算全服名次失败: {exc}')
+            note = '暂时算不出你的名次（查询失败），榜单本身不受影响，稍后再试。'
+
+    await _send_rank_image(
+        bot,
+        title='全服积分总榜',
+        subtitle=f'所有群一起排 · 显示前 {_RANK_LIMIT} 名',
+        rows=rows,
+        me_id=me_id,
+        note=note,
+    )
 
 
 @points_view_sv.on_fullmatch(
     ('积分排行', '积分排名', '积分排行榜', '积分榜'),
     block=True,
-    to_ai="""查询本群积分排行与自己在本群的名次（只统计当前群成员，最多显示前 10 名）。
+    to_ai="""查询本群积分排行与自己在本群的名次（只统计当前群成员，图片展示前 20 名）。
     当用户问“积分排行”“积分榜”“谁积分最高”“我排第几”时调用。
     Args:
         text: 无需参数，留空。
@@ -136,9 +341,29 @@ async def points_rank(bot: Bot, ev: Event) -> None:
     await _send_points_rank(bot, ev)
 
 
+@points_view_sv.on_fullmatch(
+    ('积分总榜', '全服积分排行', '全服总榜', '积分全服榜'),
+    block=True,
+    to_ai="""查询全服积分总榜：所有群一起排名（图片展示前 20 名）。
+    当用户问“全服积分榜”“总榜”“所有群一起排第几”时调用。
+    Args:
+        text: 无需参数，留空。
+    """,
+    covers=['查询全服积分总榜（所有群一起排名）'],
+    aliases=['今日老婆·积分总榜', '今日老婆·全服总榜'],
+)
+async def points_global_rank(bot: Bot, ev: Event) -> None:
+    await _send_global_rank(bot, ev)
+
+
 # 「今日老婆 积分排行」与裸命令等价。必须挂子命令 SV 而不是 points_view_sv：带「今日老婆」
 # 前缀的写法会先被 priority 更小的子命令 SV 匹配，顺序反了就会被当成参数吞掉。
 daily_subcommand_sv.on_fullmatch(
     ('今日老婆 积分排行', '今日老婆 积分排名', '今日老婆 积分榜'),
     block=True,
 )(points_rank)
+
+daily_subcommand_sv.on_fullmatch(
+    ('今日老婆 积分总榜', '今日老婆 全服总榜', '今日老婆 积分全服榜'),
+    block=True,
+)(points_global_rank)

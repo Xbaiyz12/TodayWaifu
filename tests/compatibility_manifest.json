@@ -789,7 +789,12 @@
     {
       "file": "TodayWaifu/points_rank.py",
       "function": "points_rank",
-      "decorator": "points_view_sv.on_fullmatch(('积分排行', '积分排名', '积分排行榜', '积分榜'), block=True, to_ai='查询本群积分排行与自己在本群的名次（只统计当前群成员，最多显示前 10 名）。\\n    当用户问“积分排行”“积分榜”“谁积分最高”“我排第几”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询本群积分排行与自己在本群的名次'], aliases=['今日老婆·积分排行', '今日老婆·积分榜'])"
+      "decorator": "points_view_sv.on_fullmatch(('积分排行', '积分排名', '积分排行榜', '积分榜'), block=True, to_ai='查询本群积分排行与自己在本群的名次（只统计当前群成员，图片展示前 20 名）。\\n    当用户问“积分排行”“积分榜”“谁积分最高”“我排第几”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询本群积分排行与自己在本群的名次'], aliases=['今日老婆·积分排行', '今日老婆·积分榜'])"
+    },
+    {
+      "file": "TodayWaifu/points_rank.py",
+      "function": "points_global_rank",
+      "decorator": "points_view_sv.on_fullmatch(('积分总榜', '全服积分排行', '全服总榜', '积分全服榜'), block=True, to_ai='查询全服积分总榜：所有群一起排名（图片展示前 20 名）。\\n    当用户问“全服积分榜”“总榜”“所有群一起排第几”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['查询全服积分总榜（所有群一起排名）'], aliases=['今日老婆·积分总榜', '今日老婆·全服总榜'])"
     },
     {
       "file": "TodayWaifu/review.py",

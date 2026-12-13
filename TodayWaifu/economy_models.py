@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from sqlmodel import Field, col, select
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import UniqueConstraint, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gsuid_core.utils.database.base_models import (
@@ -112,6 +112,44 @@ class DailyWifePoints(BaseModel, table=True):
             for user_id, value in result.all():
                 balances[str(user_id)] = int(value or 0)
         return balances
+
+    @classmethod
+    @with_read_session
+    async def get_top_points(
+        cls, session: AsyncSession, bot_id: str, limit: int
+    ) -> list[tuple[str, int]]:
+        """取该机器人下余额最高的若干行，供「全服总榜」使用。
+
+        只在库内排序取前 N，而不是把整表读进内存再排：积分行数等于「活跃用户 × 机器人」，
+        全服榜在人多之后可能上万行，全量加载会白白占内存与传输。
+
+        同分时按 user_id 升序：不加二级排序的话，同分行的先后取决于存储引擎的返回顺序，
+        同一份数据两次查询可能给出不同的人，用户会以为榜单在乱跳。
+        """
+        stmt = (
+            select(col(cls.user_id), col(cls.points))
+            .where(col(cls.bot_id) == bot_id, col(cls.points) > 0)
+            .order_by(col(cls.points).desc(), col(cls.user_id).asc())
+            .limit(max(1, int(limit)))
+        )
+        result = await session.execute(stmt)
+        return [(str(user_id), int(value or 0)) for user_id, value in result.all()]
+
+    @classmethod
+    @with_read_session
+    async def count_users_above(cls, session: AsyncSession, bot_id: str, points: int) -> int:
+        """数出余额严格高于给定值的行数，用来算「全服榜落榜者」的名次。
+
+        与 `_rank_rows` 的口径一致：名次回答「有多少人排在我前面」，同分并列同名次，
+        因此这里数的是「严格大于」而不是「大于等于」。
+        """
+        stmt = (
+            select(func.count())
+            .select_from(cls)
+            .where(col(cls.bot_id) == bot_id, col(cls.points) > int(points))
+        )
+        result = await session.execute(stmt)
+        return int(result.scalar_one() or 0)
 
 
 class DailyWifeFavor(BaseModel, table=True):

@@ -1,32 +1,62 @@
-"""「积分排行」的契约：只排本群成员、同分同名次、自己一定出现在结果里。
+"""「积分排行」的契约：本群榜只排本群成员、全服榜不依赖群名单、同分同名次、自己一定有名次。
 
-积分表没有群维度，所以「本群排行」是「当前机器人的积分行 ∩ 本群成员名单」的交集——
-这条边界一旦松掉，别的群的余额就会漏进本群榜单，既无意义也泄露他人信息。名次则回答
-「有多少人排在我前面」，同分必须同名次；把自己漏掉则会让用户查完仍不知道自己第几。
+积分表没有群维度，「本群排行」是「当前机器人的积分行 ∩ 本群成员名单」的交集——这条边界
+一旦松掉，别的群的余额就会漏进本群榜单。「全服总榜」反过来不能读群名单：上榜的人可能散在
+别的群，本群名单里根本没有他，按成员过滤会让总榜永远只有本群那几个人。
 
-因此本文件跑真实处理器与真实排序函数，而不是比对源码文本。
+名次则回答「有多少人排在我前面」，同分必须同名次；把自己漏掉则会让用户查完仍不知道第几。
+
+本文件跑真实处理器与真实排序函数（渲染层与头像抓取打桩），而不是比对源码文本。
 """
 
 from __future__ import annotations
 
 import ast
+import asyncio
 import unittest
+import functools
 from types import SimpleNamespace
 from pathlib import Path
 from dataclasses import dataclass
-from unittest.mock import AsyncMock
+from unittest.mock import Mock, AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / 'TodayWaifu' / 'points_rank.py'
 
+
+@dataclass(frozen=True)
+class RankEntry:
+    """与 points_card.RankEntry 同形：测试不加载 PIL，只核对送进渲染层的字段。"""
+
+    rank: int
+    name: str
+    points: int
+    is_me: bool = False
+    avatar: bytes | None = None
+
 USER = '20001'
+PNG = b'\x89PNG-fake'
+
+_HANDLERS = (
+    'RankRow',
+    '_RANK_LIMIT',
+    '_RANK_FOOTER',
+    '_rank_rows',
+    '_empty_hint',
+    '_board_note',
+    '_global_note',
+    '_send_rank_image',
+    '_send_points_rank',
+    '_resolve_global_names',
+    '_send_global_rank',
+)
 
 
 def _load(names: tuple[str, ...], namespace: dict[str, object]) -> dict[str, object]:
     """抽出指定函数、类与常量并去掉装饰器：装饰器依赖 gsuid_core 的 SV，测试环境没有。
 
-    常量必须一并抽出：``_RANK_LIMIT`` 决定榜单长度，测试若另写一份 10，就等于没有
-    校验「前 10 名」这个承诺。
+    常量必须一并抽出：``_RANK_LIMIT`` 决定榜单长度，测试若另写一份 20，就等于没有
+    校验「前 20 名」这个承诺。
     """
     tree = ast.parse(MODULE.read_text(encoding='utf-8-sig'))
     found: list[ast.stmt] = []
@@ -60,8 +90,8 @@ class RankRowsTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.ns = _load(
-            ('RankRow', '_RANK_LIMIT', '_RANK_NAME_LIMIT', '_rank_rows', '_clip_name', '_format_rank'),
-            {'dataclass': dataclass},
+            ('RankRow', '_RANK_LIMIT', '_rank_rows', '_empty_hint', '_board_note', '_global_note'),
+            {'dataclass': dataclass, '_RANK_LIMIT': 20},
         )
 
     def _rows(self, points: dict[str, int], names: dict[str, str]) -> list[object]:
@@ -83,86 +113,128 @@ class RankRowsTests(unittest.TestCase):
         second = self._rows({'b': 100, 'a': 100}, {'b': '乙', 'a': '甲'})
         self.assertEqual([row.user_id for row in first], [row.user_id for row in second])
 
+    def test_avatar_source_survives_into_the_row(self) -> None:
+        # 头像地址要跟着行走：丢掉它，20 行的榜就只剩首字占位圆
+        rows = self._rows({'a': 10}, {'a': '甲'})
+        self.assertEqual(rows[0].avatar, '')
+        rows = self.ns['_rank_rows']({'a': 10}, {'a': '甲'}, {'a': 'https://x/a.png'})  # type: ignore[operator]
+        self.assertEqual(rows[0].avatar, 'https://x/a.png')
+
     def test_empty_board_points_at_the_daily_gain(self) -> None:
-        text = self.ns['_format_rank']([], USER, 20)  # type: ignore[operator]
+        text = self.ns['_empty_hint'](20)  # type: ignore[operator]
         self.assertIn('还没有人拿到积分', text)
         self.assertIn('20', text)
 
-    def test_self_inside_the_board_is_marked_in_place(self) -> None:
+    def test_board_note_is_silent_when_self_is_on_the_board(self) -> None:
         rows = self._rows({'a': 300, 'b': 100}, {'a': '甲', 'b': '乙'})
-        text = self.ns['_format_rank'](rows, 'b', 20)  # type: ignore[operator]
-        self.assertIn('2. 乙 100 分 ← 你', text)
-        # 已在前 10 名里，不必再单列一行
-        self.assertNotIn('你的名次', text)
+        self.assertEqual(self.ns['_board_note'](rows, 'b', 20), '')  # type: ignore[operator]
 
-    def test_self_outside_the_board_gets_its_own_line(self) -> None:
-        # 12 个人，自己排第 12：榜单只列前 10，但必须告诉用户自己是第几
-        points = {str(index): 1000 - index for index in range(12)}
-        names = {str(index): f'成员{index}' for index in range(12)}
+    def test_board_note_gives_the_rank_when_self_is_below_the_cut(self) -> None:
+        # 23 个人，自己排第 23：榜单只列前 20，但必须告诉用户自己是第几
+        points = {str(index): 1000 - index for index in range(23)}
+        names = {str(index): f'成员{index}' for index in range(23)}
         rows = self._rows(points, names)
-        text = self.ns['_format_rank'](rows, '11', 20)  # type: ignore[operator]
-        self.assertIn('你的名次：第 12 名（989 分）', text)
-        board = text.split('你的名次', 1)[0]
-        self.assertNotIn('成员10', board, '第 11 名不该出现在只列前 10 的榜单里')
+        note = self.ns['_board_note'](rows, '22', 20)  # type: ignore[operator]
+        self.assertIn('第 23 名', note)
+        self.assertIn('978', note)
 
-    def test_board_caps_at_the_configured_limit(self) -> None:
-        points = {str(index): 1000 - index for index in range(30)}
-        names = {str(index): f'成员{index}' for index in range(30)}
-        text = self.ns['_format_rank'](self._rows(points, names), 'x', 20)  # type: ignore[operator]
-        self.assertIn('共 30 人上榜，显示前 10 名', text)
-        self.assertEqual(len([line for line in text.splitlines() if line[:1].isdigit()]), 10)
+    def test_board_note_explains_how_to_get_the_first_point(self) -> None:
+        note = self.ns['_board_note'](self._rows({'a': 10}, {'a': '甲'}), USER, 20)  # type: ignore[operator]
+        self.assertIn('还没有积分', note)
 
-    def test_long_name_is_clipped_but_still_recognisable(self) -> None:
-        long_name = '这是一个非常非常长的群名片名字'
-        rows = self._rows({'a': 10}, {'a': long_name})
-        text = self.ns['_format_rank'](rows, 'a', 20)  # type: ignore[operator]
-        self.assertIn('…', text)
-        self.assertNotIn(long_name, text)
+    def test_global_note_is_silent_for_someone_already_on_the_board(self) -> None:
+        self.assertEqual(self.ns['_global_note']('a', ['a', 'b'], 300, 1, 20), '')  # type: ignore[operator]
+
+    def test_global_note_reports_the_rank_outside_the_board(self) -> None:
+        note = self.ns['_global_note']('z', ['a', 'b'], 88, 25, 20)  # type: ignore[operator]
+        self.assertIn('第 25 名', note)
+        self.assertIn('88', note)
+
+    def test_global_note_never_invents_a_rank_for_a_zero_balance(self) -> None:
+        # 0 分不该被算成「第 N 名」：唯一能确定的是他还没上榜
+        note = self.ns['_global_note']('z', ['a', 'b'], 0, 0, 20)  # type: ignore[operator]
+        self.assertIn('还没有积分', note)
 
 
-class PointsRankCommandTests(unittest.IsolatedAsyncioTestCase):
-    """处理器边界：私聊/关闭/空名单/库异常，以及「只查本群成员」。"""
+class RankCommandTests(unittest.IsolatedAsyncioTestCase):
+    """处理器边界：私聊/关闭/空名单/库异常，以及两个榜各自的取数口径。"""
 
     def _build(
         self,
         *,
         members: tuple[SimpleNamespace, ...] = (),
         points: dict[str, int] | None = None,
+        top: list[tuple[str, int]] | None = None,
+        balance: int = 0,
+        ahead: int = 0,
         economy: bool = True,
         error: Exception | None = None,
+        balance_error: Exception | None = None,
+        names: dict[str, str] | None = None,
     ) -> tuple[dict[str, object], dict[str, AsyncMock]]:
         send = AsyncMock(return_value=[])
         get_map = AsyncMock(side_effect=error) if error else AsyncMock(return_value=points or {})
+        get_top = AsyncMock(side_effect=error) if error else AsyncMock(return_value=top or [])
+        get_balance = (
+            AsyncMock(side_effect=balance_error) if balance_error else AsyncMock(return_value=balance)
+        )
+        render = Mock(return_value=PNG)
+
+        async def inline(func, *args):  # noqa: ANN001 - 替代 run_blocking，原地执行
+            return func(*args)
+
+        class FakeCoreUser:
+            @staticmethod
+            async def get_names_by_ids(user_ids):  # noqa: ANN001
+                return dict(names or {})
+
         namespace = _load(
-            (
-                'RankRow',
-                '_RANK_LIMIT',
-                '_RANK_NAME_LIMIT',
-                '_rank_rows',
-                '_clip_name',
-                '_format_rank',
-                '_send_points_rank',
-            ),
+            _HANDLERS,
             {
                 'dataclass': dataclass,
+                'RankEntry': RankEntry,
+                'asyncio': asyncio,
+                'partial': functools.partial,
+                'LOG_PREFIX': '[test]',
+                'logger': SimpleNamespace(
+                    debug=lambda *a, **k: None,
+                    warning=lambda *a, **k: None,
+                ),
                 '_safe_send': send,
                 'economy_enabled': lambda: economy,
                 '_load_group_member_candidates': AsyncMock(return_value=members),
                 '_user_key': lambda ev, user_id=None: str(ev.user_id if user_id is None else user_id),
                 'name_from_event': lambda ev, user_id=None: '我',
+                'usable_name': lambda value, user_id=None: str(value or ''),
+                'placeholder_name': lambda user_id: str(user_id),
                 '_get_points_map': get_map,
+                '_get_top_points': get_top,
+                '_get_balance': get_balance,
+                '_count_users_above': AsyncMock(return_value=ahead),
                 'daily_points': lambda: 20,
+                'CoreUser': FakeCoreUser,
+                'SQLAlchemyError': RuntimeError,
+                '_resolve_member_avatar': lambda user_id, source: '',
+                '_download_member_avatar': lambda url: None,
+                '_fetch_avatars': AsyncMock(return_value={}),
+                'render_rank_card': render,
+                '_fit_channel_image': AsyncMock(return_value=PNG),
+                '_image_message': AsyncMock(return_value='IMG'),
+                'run_blocking': inline,
                 'Bot': object,
                 'Event': object,
             },
         )
-        return namespace, {'send': send, 'get_map': get_map}
+        return namespace, {'send': send, 'get_map': get_map, 'get_top': get_top, 'render': render}
 
     def _event(self, group_id: str | None = '100') -> SimpleNamespace:
         return SimpleNamespace(group_id=group_id, user_id=USER, bot_id='onebot')
 
-    def _member(self, user_id: str, name: str) -> SimpleNamespace:
-        return SimpleNamespace(user_id=user_id, name=name)
+    def _member(self, user_id: str, name: str, avatar: str = '') -> SimpleNamespace:
+        return SimpleNamespace(user_id=user_id, name=name, avatar=avatar)
+
+    def _card_rows(self, mocks: dict[str, AsyncMock]) -> list[object]:
+        return list(mocks['render'].call_args.kwargs['rows'])
 
     async def test_private_chat_is_refused_without_reading_members(self) -> None:
         namespace, mocks = self._build()
@@ -174,8 +246,10 @@ class PointsRankCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_closed_economy_says_so_instead_of_an_empty_board(self) -> None:
         namespace, mocks = self._build(economy=False)
         await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
 
         mocks['get_map'].assert_not_awaited()
+        mocks['get_top'].assert_not_awaited()
         self.assertIn('已关闭', mocks['send'].await_args.args[1])
 
     async def test_missing_member_list_is_explained(self) -> None:
@@ -186,7 +260,7 @@ class PointsRankCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('成员名单', mocks['send'].await_args.args[1])
 
     async def test_board_only_counts_current_group_members(self) -> None:
-        # 只查「成员 ID」这一批：外群用户的积分行不会进入榜单
+        # 只查「成员 ID + 自己」这一批：外群用户的积分行不会进入榜单
         namespace, mocks = self._build(
             members=(self._member('1', '甲'), self._member('2', '乙')),
             points={'1': 300, '2': 100},
@@ -195,9 +269,20 @@ class PointsRankCommandTests(unittest.IsolatedAsyncioTestCase):
 
         queried = set(mocks['get_map'].await_args.args[0])
         self.assertEqual(queried, {'1', '2', str(USER)})
-        text = mocks['send'].await_args.args[1]
-        self.assertIn('1. 甲 300 分', text)
-        self.assertIn('2. 乙 100 分', text)
+        self.assertEqual([row.name for row in self._card_rows(mocks)], ['甲', '乙'])
+
+    async def test_board_caps_at_the_configured_limit(self) -> None:
+        # 30 个成员、30 条积分：卡片只拿前 20 行，多出来的不进图
+        members = tuple(self._member(str(index), f'成员{index}') for index in range(30))
+        points = {str(index): 1000 - index for index in range(30)}
+        namespace, mocks = self._build(members=members, points=points)
+        await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
+
+        rows = self._card_rows(mocks)
+        self.assertEqual(len(rows), 20)
+        self.assertEqual(rows[0].points, 1000)
+        self.assertEqual(rows[-1].points, 981)
+        self.assertIn('显示前 20 名', mocks['render'].call_args.kwargs['subtitle'])
 
     async def test_caller_is_counted_even_when_member_cache_misses_them(self) -> None:
         # 成员名单有 60 秒缓存：刚进群发第一条消息时自己可能还不在名单里，
@@ -206,16 +291,99 @@ class PointsRankCommandTests(unittest.IsolatedAsyncioTestCase):
         await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
 
         self.assertIn(str(USER), set(mocks['get_map'].await_args.args[0]))
-        self.assertIn('← 你', mocks['send'].await_args.args[1])
+        self.assertTrue(any(row.is_me for row in self._card_rows(mocks)))
 
     async def test_database_failure_is_told_to_the_user(self) -> None:
-        # _get_points_map 已把库异常收敛成用户可读的 RuntimeError；处理器必须转达，
+        # 两个榜的取数函数都把库异常收敛成用户可读的 RuntimeError；处理器必须转达，
         # 否则异常冒到 SV 层会被吞成「命令无响应」
         error = RuntimeError('查询积分排行失败，请稍后再试')
         namespace, mocks = self._build(members=(self._member('1', '甲'),), error=error)
         await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
-
         self.assertEqual(mocks['send'].await_args.args[1], str(error))
+
+        namespace, mocks = self._build(error=error)
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+        self.assertEqual(mocks['send'].await_args.args[1], str(error))
+
+    async def test_empty_board_is_a_text_hint_not_a_blank_card(self) -> None:
+        namespace, mocks = self._build(members=(self._member('1', '甲'),), points={})
+        await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
+
+        mocks['render'].assert_not_called()
+        self.assertIn('还没有人拿到积分', mocks['send'].await_args.args[1])
+
+    async def test_global_board_does_not_need_the_group_member_list(self) -> None:
+        # 总榜的人可能散在别的群：读本群名单会把总榜过滤成「只有本群那几个人」
+        namespace, mocks = self._build(top=[('1', 300), ('2', 100)], names={'1': '甲', '2': '乙'})
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+
+        namespace['_load_group_member_candidates'].assert_not_awaited()  # type: ignore[attr-defined]
+        mocks['get_top'].assert_awaited_once_with('onebot', 20)
+        self.assertEqual([row.name for row in self._card_rows(mocks)], ['甲', '乙'])
+
+    async def test_global_board_falls_back_to_id_when_the_name_is_unknown(self) -> None:
+        namespace, mocks = self._build(top=[('123456', 300)], names={})
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+
+        self.assertEqual(self._card_rows(mocks)[0].name, '123456')
+
+    async def test_global_board_gives_a_rank_for_someone_outside_the_top(self) -> None:
+        # 不在前 20 的人也要知道自己第几：名次由「严格高于我的人数 + 1」现算
+        namespace, mocks = self._build(top=[('1', 300)], balance=88, ahead=42, names={'1': '甲'})
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+
+        note = mocks['render'].call_args.kwargs['me_note']
+        self.assertIn('第 43 名', note)
+        self.assertIn('88', note)
+
+    async def test_global_board_marks_the_caller_when_they_are_on_it(self) -> None:
+        namespace, mocks = self._build(
+            top=[('1', 300), (str(USER), 200)], balance=200, names={'1': '甲', str(USER): '我'}
+        )
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+
+        self.assertEqual(mocks['render'].call_args.kwargs['me_note'], '')
+        self.assertTrue(any(row.is_me for row in self._card_rows(mocks)))
+
+    async def test_global_board_does_not_lie_about_a_failed_rank_lookup(self) -> None:
+        # 名次查询失败时说「你还没有积分」会把用户引向错误结论：他可能分很高，只是查不出来
+        namespace, mocks = self._build(
+            top=[('1', 300)],
+            names={'1': '甲'},
+            balance_error=RuntimeError('查询积分失败，请稍后再试'),
+        )
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+
+        note = mocks['render'].call_args.kwargs['me_note']
+        self.assertIn('暂时算不出', note)
+        self.assertNotIn('还没有积分', note)
+
+    async def test_global_board_without_any_points_points_at_the_daily_gain(self) -> None:
+        namespace, mocks = self._build(top=[])
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+
+        mocks['render'].assert_not_called()
+        text = mocks['send'].await_args.args[1]
+        self.assertIn('全服', text)
+        self.assertIn('20', text)
+
+    async def test_image_is_sent_after_rendering(self) -> None:
+        namespace, mocks = self._build(
+            members=(self._member('1', '甲'), self._member('2', '乙')), points={'1': 300, '2': 100}
+        )
+        await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
+
+        mocks['render'].assert_called_once()
+        self.assertEqual(mocks['send'].await_args.args[1], 'IMG')
+
+    async def test_unshrinkable_image_is_reported_instead_of_dropped_silently(self) -> None:
+        namespace, mocks = self._build(
+            members=(self._member('1', '甲'),), points={'1': 300}
+        )
+        namespace['_fit_channel_image'] = AsyncMock(return_value=None)  # type: ignore[assignment]
+        await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
+
+        self.assertIn('体积上限', mocks['send'].await_args.args[1])
 
 
 if __name__ == '__main__':
