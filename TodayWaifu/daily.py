@@ -955,7 +955,8 @@ async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
     名额就被一个看不见的结果占掉了，用户明天才能再试。
 
     积分在头像取到之后、落库之前扣：任何拒绝分支（查不到人、头像失败、今天已娶、余额
-    不足）都不能白扣分；并发下别人先落库或写库失败时原额退回。
+    不足）都不能白扣分；并发下别人先落库或写库失败时原额退回。主人名单内免费（与
+    「指定老婆」同一口径），但同样受每天一个的约束。
     """
     if not _marry_member_enabled():
         return
@@ -963,15 +964,18 @@ async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
     if not ev.group_id:
         return await _safe_send(bot, '这个命令只能在群聊里使用。')
 
-    cost = _marry_member_cost()
+    # 与「指定老婆」同一套免费口径：核心配置 masters 名单内免费，其余用户照价扣。
+    # 免费判定只影响扣费，不影响任何拒绝分支：主人同样受「每天一个」约束。
+    price = _marry_member_cost()
+    cost = 0 if _is_specify_free(ev) else price
     target_user_id = _get_event_target_user_id(ev)
     if not target_user_id:
         usage = (
             '要强娶谁？请艾特对方，或在命令后面写对方 QQ。\n'
             'QQ 官方机器人等没有 QQ 号的平台，直接艾特对方即可。'
         )
-        if cost > 0:
-            usage += f'\n强娶每次消耗 {cost} 积分。'
+        if price > 0:
+            usage += f'\n强娶每次消耗 {price} 积分（主人免费）。'
         return await _safe_send(bot, usage)
     # 解析结果与自身/机器人同 ID 时直接拒绝：强娶自己或娶机器人不是用户想要的结果
     self_ids = {str(ev.user_id)}
@@ -1020,7 +1024,7 @@ async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
         if balance < cost:
             return await _safe_send(
                 bot,
-                f'强娶需要 {cost} 积分，你还有 {balance} 分。先攒攒分再来吧~',
+                f'强娶需要 {cost} 积分（主人免费），你还有 {balance} 分。先攒攒分再来吧~',
             )
 
     avatar = await _fetch_member_avatar_bytes(member)

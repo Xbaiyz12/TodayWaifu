@@ -404,7 +404,7 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyWifeMarryMemberCost': GsIntConfig(
         '强娶消耗积分',
-        '「强娶」每次消耗的积分；填 0 免费。积分功能关闭时不论此项均免费',
+        '「强娶」每次消耗的积分；主人名单免费，填 0 全部免费。积分功能关闭时不论此项均免费',
         30,
     ),
     'DailyWifeRerollCost': GsIntConfig(

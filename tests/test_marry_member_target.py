@@ -206,6 +206,7 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         avatar: bytes | None = b'avatar-bytes',
         cost: int = 30,
         balance: int = 100,
+        free: bool = False,
         spend_ok: bool = True,
         balance_error: Exception | None = None,
         save_error: Exception | None = None,
@@ -238,6 +239,7 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
                 '_send_plain_member_avatar': send_avatar,
                 'WifeRecord': WIFE_RECORD,
                 '_marry_member_cost': lambda: cost,
+                '_is_specify_free': lambda ev: free,
                 '_get_balance': get_balance,
                 '_spend_points': spend,
                 '_add_points': add,
@@ -283,6 +285,7 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('QQ', message)
         # 用法提示要先说清价格：等用户选好人再告诉他付不起，等于白挑一次
         self.assertIn('30 积分', message)
+        self.assertIn('主人免费', message)
 
     async def test_self_target_is_refused(self) -> None:
         namespace, mocks = self._build(target=USER)
@@ -395,6 +398,7 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         message = mocks['safe_send'].await_args.args[1]
         self.assertIn('30 积分', message)
         self.assertIn('5 分', message)
+        self.assertIn('主人免费', message)
         # 余额不足时不该白跑图床，也不该扣分、落库
         mocks['fetch'].assert_not_awaited()
         mocks['spend'].assert_not_awaited()
@@ -434,6 +438,28 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         mocks['spend'].assert_not_awaited()
         mocks['save'].assert_awaited_once()
         self.assertEqual(mocks['send_avatar'].await_args.args[2], '你娶到的群友是被强娶的人')
+
+    async def test_master_is_free_even_with_zero_balance(self) -> None:
+        # 主人与「指定老婆」同一口径免费：余额 0 也能娶，且不从账上扣
+        member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
+        namespace, mocks = self._build(member=member, balance=0, free=True)
+
+        await namespace['_send_marry_member_by_target'](object(), _ev())
+
+        mocks['balance'].assert_not_awaited()
+        mocks['spend'].assert_not_awaited()
+        mocks['save'].assert_awaited_once()
+        self.assertEqual(mocks['send_avatar'].await_args.args[2], '你娶到的群友是被强娶的人')
+
+    async def test_master_is_still_bound_by_the_daily_slot(self) -> None:
+        # 免费不是豁免每日一个：判定顺序错了会让主人一天换好几个
+        namespace, mocks = self._build(free=True, contexts=[{'marry_members': {USER: _marry_record()}}])
+
+        await namespace['_send_marry_member_by_target'](object(), _ev())
+
+        self.assertIn('每天只能娶一个', mocks['safe_send'].await_args.args[1])
+        mocks['save'].assert_not_awaited()
+        mocks['spend'].assert_not_awaited()
 
     async def test_concurrent_write_keeps_the_first_record(self) -> None:
         member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
