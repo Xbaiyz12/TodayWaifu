@@ -14,7 +14,7 @@ import re
 import time
 import random
 
-from .points import _add_points, _get_balance, _spend_points
+from .points import _add_points, _get_balance, _spend_points, economy_enabled
 from .shared import (
     LOG_PREFIX,
     DAILY_HUSBAND_KINDS,
@@ -929,6 +929,20 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
     )
 
 
+# 强娶缺省单价；实际取值由配置 DailyWifeMarryMemberCost 决定。
+_MARRY_MEMBER_COST_DEFAULT = 30
+
+
+def _marry_member_cost() -> int:
+    """强娶单次消耗；配置为 0 或积分功能关闭时免费。
+
+    积分关闭必须免费：那时没有任何积分来源，收费等于让命令永久不可用。
+    """
+    if not economy_enabled():
+        return 0
+    return _cfg_int('DailyWifeMarryMemberCost', _MARRY_MEMBER_COST_DEFAULT, minimum=0)
+
+
 async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
     """强娶：把用户指定的群友娶为今日互动对象（艾特、QQ 号、官机 openid 三种形态）。
 
@@ -939,6 +953,9 @@ async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
 
     头像在落库之前取到：指定的只有一个人，先写记录再发现发不出去的话，今天唯一的群友
     名额就被一个看不见的结果占掉了，用户明天才能再试。
+
+    积分在头像取到之后、落库之前扣：任何拒绝分支（查不到人、头像失败、今天已娶、余额
+    不足）都不能白扣分；并发下别人先落库或写库失败时原额退回。
     """
     if not _marry_member_enabled():
         return
@@ -946,13 +963,16 @@ async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
     if not ev.group_id:
         return await _safe_send(bot, '这个命令只能在群聊里使用。')
 
+    cost = _marry_member_cost()
     target_user_id = _get_event_target_user_id(ev)
     if not target_user_id:
-        return await _safe_send(
-            bot,
+        usage = (
             '要强娶谁？请艾特对方，或在命令后面写对方 QQ。\n'
-            'QQ 官方机器人等没有 QQ 号的平台，直接艾特对方即可。',
+            'QQ 官方机器人等没有 QQ 号的平台，直接艾特对方即可。'
         )
+        if cost > 0:
+            usage += f'\n强娶每次消耗 {cost} 积分。'
+        return await _safe_send(bot, usage)
     # 解析结果与自身/机器人同 ID 时直接拒绝：强娶自己或娶机器人不是用户想要的结果
     self_ids = {str(ev.user_id)}
     for attr in ('bot_self_id', 'real_bot_id', 'self_id'):
@@ -991,17 +1011,36 @@ async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
     if not member.avatar:
         return await _safe_send(bot, '这位群友的头像取不到，暂时娶不了，稍后再试试~')
 
+    # 余额先看再下载头像：付不起的人不必让机器人白跑一趟图床。
+    if cost > 0:
+        try:
+            balance = await _get_balance(ev.user_id, ev.bot_id)
+        except RuntimeError as exc:
+            return await _safe_send(bot, str(exc))
+        if balance < cost:
+            return await _safe_send(
+                bot,
+                f'强娶需要 {cost} 积分，你还有 {balance} 分。先攒攒分再来吧~',
+            )
+
     avatar = await _fetch_member_avatar_bytes(member)
     if avatar is None:
         return await _safe_send(bot, '这位群友的头像暂时没取到，稍后再试试~')
 
+    spent = 0
+    if cost > 0:
+        if not await _spend_points(ev.user_id, ev.bot_id, cost):
+            return await _safe_send(bot, '兑换失败，积分可能刚刚被用掉了，稍后再试试。')
+        spent = cost
+
     logger.info(
         f'{LOG_PREFIX} marry_member_by_target user={ev.user_id} group={ev.group_id} '
-        f'member={member.name} qq={member.user_id}'
+        f'member={member.name} qq={member.user_id} cost={spent}'
     )
     record = WifeRecord.from_member(member)
     record_dict = _record_to_dict(record, ev, ev.user_id)
     reused_record: WifeRecord | None = None
+    write_error: Exception | None = None
     async with _daily_context_lock(ev):
         # 头像下载在锁外完成，期间同一用户可能已并发落库一条记录：以先落库的为准，
         # 否则后到的写入会把记录换掉，用户刚看到的头像与「今日群友」对不上。
@@ -1011,12 +1050,27 @@ async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
         if latest_record is not None and not (isinstance(latest, dict) and latest.get('divorced')):
             reused_record = latest_record
         else:
-            await _save_daily_records(ev, [('marry_members', user_key, record_dict)])
+            try:
+                await _save_daily_records(ev, [('marry_members', user_key, record_dict)])
+            except Exception as exc:  # noqa: BLE001 - 落库失败必须先把积分退回去
+                write_error = exc
+
+    # 扣费与落库是两次独立写库：任何一边没成，都不能留下「扣了分没娶到」的账。
+    if write_error is not None:
+        if spent:
+            await _add_points(ev.user_id, ev.bot_id, spent)
+        raise write_error
 
     if reused_record is not None:
+        if spent and not await _add_points(ev.user_id, ev.bot_id, spent):
+            logger.warning(f'{LOG_PREFIX} 强娶并发复用记录，退回 {spent} 积分失败 user={ev.user_id}')
         return await _show_marry_member(bot, ev, reused_record)
 
     text = _build_member_text(member, 'marry') if bool(_cfg('DailyWifeSendText')) else None
+    if spent:
+        # 扣了分必须让用户看见：DailyWifeSendText 只控制角色文案，不控制这笔账。
+        fee = f'已消耗 {spent} 积分'
+        text = f'{text}\n{fee}' if text else fee
     await _send_plain_member_avatar(bot, avatar, text, ev.user_id, ev.group_id is not None)
 
 

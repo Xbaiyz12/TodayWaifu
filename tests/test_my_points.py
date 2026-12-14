@@ -52,6 +52,7 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
         balance_error: Exception | None = None,
         *,
         specify: int = 100,
+        marry: int = 30,
         reroll: int = 10,
         rob: int = 10,
         lock: int = 50,
@@ -80,6 +81,7 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
                 '_reroll_cost': lambda: reroll,
                 '_rob_cost': lambda: rob,
                 '_rob_daily_limit': lambda: limit,
+                '_marry_member_cost': lambda: marry,
                 '_LOCK_WIFE_COST': lock,
                 'SECONDHAND_GIFT_COST': secondhand,
                 'render_balance_card': render,
@@ -151,7 +153,7 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
         note = card['note']
 
         joined = ' '.join(labels)
-        for entry in ('指定老婆', '换老婆', '抢', '锁定老婆', '转送'):
+        for entry in ('指定老婆', '强娶', '换老婆', '抢', '锁定老婆', '转送'):
             self.assertIn(entry, joined, f'消耗清单漏了「{entry}」')
         self.assertNotIn('再抢', joined + note, '已删除「再抢」命令，文案不能再宣传它')
         # 抢夺规则要写全：用户最常问的就是「第几次开始扣钱」「一天能抢几次」
@@ -162,13 +164,16 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_amounts_follow_config(self) -> None:
         """金额必须现读配置：写死会在管理员改价后变成错误信息。"""
-        handler, _, _, render = self._build(specify=55, reroll=33, rob=7, lock=77, secondhand=9, gain=44, limit=5)
+        handler, _, _, render = self._build(
+            specify=55, marry=33, reroll=33, rob=7, lock=77, secondhand=9, gain=44, limit=5
+        )
         await handler(object(), self._event())
         card = self._card(render)
         amounts = dict(card['spend_rows'])
         note = card['note']
 
         self.assertEqual(amounts['指定老婆'], '55 分')
+        self.assertEqual(amounts['强娶'], '33 分')
         self.assertEqual(amounts['换老婆'], '33 分')
         self.assertEqual(amounts['抢老婆/老公/萝莉/正太'], '7 分/次')
         self.assertEqual(amounts['锁定老婆'], '77 分')

@@ -402,6 +402,11 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
         '所有人均可指定角色；主人免费，其余用户按此值扣积分',
         100,
     ),
+    'DailyWifeMarryMemberCost': GsIntConfig(
+        '强娶消耗积分',
+        '「强娶」每次消耗的积分；填 0 免费。积分功能关闭时不论此项均免费',
+        30,
+    ),
     'DailyWifeRerollCost': GsIntConfig(
         '换老婆消耗积分',
         '换老婆会直接替换当前老婆并重抽，按此值扣积分',

@@ -18,6 +18,7 @@ from functools import partial
 
 from .rob import _LOCK_WIFE_COST, _rob_cost, _rob_daily_limit
 from .gift import SECONDHAND_GIFT_COST
+from .daily import _marry_member_cost
 from .points import _get_balance, daily_points, economy_enabled
 from .shared import (
     Bot,
@@ -44,6 +45,7 @@ def _spend_rows() -> list[tuple[str, str]]:
     """
     return [
         ('指定老婆', f'{_cfg_int("DailyWifeSpecifyCost", 100)} 分'),
+        ('强娶', f'{_marry_member_cost()} 分'),
         ('换老婆', f'{_reroll_cost()} 分'),
         ('抢老婆/老公/萝莉/正太', f'{_rob_cost()} 分/次'),
         ('锁定老婆', f'{_LOCK_WIFE_COST} 分'),

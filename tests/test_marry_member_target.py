@@ -6,6 +6,10 @@
 
 另外两处必须成立，否则用户会白丢当天的名额：头像**先取到再落库**；并发落库时以先写
 的为准（重复点同一个人按幂等处理，不重新写、不重新下载）。
+
+强娶消耗积分（缺省 30），因此扣费时序同样是契约：任何拒绝分支都不能先扣分，头像取不到
+不能扣，并发下别人先落库或写库失败必须原额退回——用户看不到的后台写库失败，就是一次
+「扣了分没娶到」。
 """
 
 from __future__ import annotations
@@ -200,13 +204,21 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         contexts: list[dict[str, dict[str, object]]] | None = None,
         member: object = None,
         avatar: bytes | None = b'avatar-bytes',
+        cost: int = 30,
+        balance: int = 100,
+        spend_ok: bool = True,
+        balance_error: Exception | None = None,
+        save_error: Exception | None = None,
     ) -> tuple[dict[str, object], dict[str, AsyncMock]]:
         safe_send = AsyncMock()
-        save = AsyncMock()
+        save = AsyncMock(side_effect=save_error) if save_error else AsyncMock()
         show = AsyncMock()
         send_avatar = AsyncMock()
         lookup = AsyncMock(return_value=member)
         fetch = AsyncMock(return_value=avatar)
+        get_balance = AsyncMock(side_effect=balance_error) if balance_error else AsyncMock(return_value=balance)
+        spend = AsyncMock(return_value=spend_ok)
+        add = AsyncMock(return_value=True)
         queue = list(contexts or [{}])
         load = AsyncMock(side_effect=lambda ev: queue.pop(0) if len(queue) > 1 else queue[0])
         namespace = _store_namespace()
@@ -225,6 +237,10 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
                 '_cfg': lambda key: True,
                 '_send_plain_member_avatar': send_avatar,
                 'WifeRecord': WIFE_RECORD,
+                '_marry_member_cost': lambda: cost,
+                '_get_balance': get_balance,
+                '_spend_points': spend,
+                '_add_points': add,
             }
         )
         _extract(DAILY_PATH, ('_send_marry_member_by_target',), namespace)
@@ -236,6 +252,9 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
             'fetch': fetch,
             'send_avatar': send_avatar,
             'load': load,
+            'balance': get_balance,
+            'spend': spend,
+            'add': add,
         }
         return namespace, mocks
 
@@ -262,6 +281,8 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         message = mocks['safe_send'].await_args.args[1]
         self.assertIn('艾特', message)
         self.assertIn('QQ', message)
+        # 用法提示要先说清价格：等用户选好人再告诉他付不起，等于白挑一次
+        self.assertIn('30 积分', message)
 
     async def test_self_target_is_refused(self) -> None:
         namespace, mocks = self._build(target=USER)
@@ -309,6 +330,8 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         mocks['show'].assert_awaited_once()
         mocks['lookup'].assert_not_awaited()
         mocks['save'].assert_not_awaited()
+        # 重复发同一个人只是把已有记录再展示一次，不能再扣一次分
+        mocks['spend'].assert_not_awaited()
 
     async def test_unknown_member_is_reported_instead_of_substituted(self) -> None:
         namespace, mocks = self._build(member=None)
@@ -317,6 +340,7 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn('没有找到这位群友', mocks['safe_send'].await_args.args[1])
         mocks['save'].assert_not_awaited()
+        mocks['spend'].assert_not_awaited()
 
     async def test_member_without_avatar_is_refused_before_download(self) -> None:
         member = SimpleNamespace(name='无头像', user_id=TARGET, avatar='')
@@ -337,6 +361,8 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('头像', mocks['safe_send'].await_args.args[1])
         mocks['save'].assert_not_awaited()
         mocks['send_avatar'].assert_not_awaited()
+        # 头像没取到就还没扣分：先扣再下载，图床抽风一次就白扣 30
+        mocks['spend'].assert_not_awaited()
 
     async def test_success_saves_record_then_sends_prefetched_avatar(self) -> None:
         member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
@@ -356,6 +382,58 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         # 发送复用刚下载的字节：再取一次既慢又多一个失败点
         mocks['send_avatar'].assert_awaited_once()
         self.assertEqual(mocks['send_avatar'].await_args.args[1], b'avatar-bytes')
+        # 成功路径按配置价扣一次，且文案里要写明扣了多少：扣了分不吭声等于暗扣
+        mocks['spend'].assert_awaited_once_with(USER, 'onebot', 30)
+        self.assertIn('已消耗 30 积分', mocks['send_avatar'].await_args.args[2])
+
+    async def test_insufficient_balance_is_refused_before_downloading_avatar(self) -> None:
+        member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
+        namespace, mocks = self._build(member=member, balance=5)
+
+        await namespace['_send_marry_member_by_target'](object(), _ev())
+
+        message = mocks['safe_send'].await_args.args[1]
+        self.assertIn('30 积分', message)
+        self.assertIn('5 分', message)
+        # 余额不足时不该白跑图床，也不该扣分、落库
+        mocks['fetch'].assert_not_awaited()
+        mocks['spend'].assert_not_awaited()
+        mocks['save'].assert_not_awaited()
+        mocks['send_avatar'].assert_not_awaited()
+
+    async def test_balance_lookup_failure_is_told_to_the_user(self) -> None:
+        # _get_balance 已把库异常收敛成 RuntimeError；转达给用户，而不是冒到 SV 层变「没反应」
+        error = RuntimeError('查询积分失败，请稍后再试')
+        member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
+        namespace, mocks = self._build(member=member, balance_error=error)
+
+        await namespace['_send_marry_member_by_target'](object(), _ev())
+
+        self.assertEqual(mocks['safe_send'].await_args.args[1], str(error))
+        mocks['save'].assert_not_awaited()
+        mocks['spend'].assert_not_awaited()
+
+    async def test_spend_failure_does_not_write_the_record(self) -> None:
+        member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
+        namespace, mocks = self._build(member=member, spend_ok=False)
+
+        await namespace['_send_marry_member_by_target'](object(), _ev())
+
+        self.assertIn('兑换失败', mocks['safe_send'].await_args.args[1])
+        mocks['save'].assert_not_awaited()
+        mocks['send_avatar'].assert_not_awaited()
+
+    async def test_free_config_skips_balance_and_charge(self) -> None:
+        # 配置改 0（或积分功能关闭）时必须完全不碰积分：否则「免费」版本反而查库报错
+        member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
+        namespace, mocks = self._build(member=member, cost=0)
+
+        await namespace['_send_marry_member_by_target'](object(), _ev())
+
+        mocks['balance'].assert_not_awaited()
+        mocks['spend'].assert_not_awaited()
+        mocks['save'].assert_awaited_once()
+        self.assertEqual(mocks['send_avatar'].await_args.args[2], '你娶到的群友是被强娶的人')
 
     async def test_concurrent_write_keeps_the_first_record(self) -> None:
         member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
@@ -370,6 +448,61 @@ class StrongMarryCommandTests(unittest.IsolatedAsyncioTestCase):
         mocks['save'].assert_not_awaited()
         mocks['show'].assert_awaited_once()
         self.assertEqual(mocks['send_avatar'].await_count, 0)
+        # 这一单没生效，扣掉的积分要原额退回
+        mocks['add'].assert_awaited_once_with(USER, 'onebot', 30)
+
+    async def test_write_failure_refunds_the_points_and_reports_the_error(self) -> None:
+        member = SimpleNamespace(name='被强娶的人', user_id=TARGET, avatar=AVATAR_URL)
+        boom = RuntimeError('db down')
+        namespace, mocks = self._build(member=member, save_error=boom)
+
+        with self.assertRaises(RuntimeError):
+            await namespace['_send_marry_member_by_target'](object(), _ev())
+
+        # 已扣分但记录没落库：必须退回，否则用户明天还在为一个看不见的结果买单
+        mocks['add'].assert_awaited_once_with(USER, 'onebot', 30)
+        mocks['send_avatar'].assert_not_awaited()
+
+
+class MarryMemberCostTests(unittest.TestCase):
+    """单价读取：缺省 30、管理员改价生效、配置 0 与积分总开关关闭都免费。
+
+    开关关闭必须免费：那时没有任何积分来源，照价收费等于让「强娶」永久不可用。
+    """
+
+    def _cost(self, *, economy: bool = True, configured: object = None) -> tuple[int, list[tuple[str, int, int]]]:
+        calls: list[tuple[str, int, int]] = []
+
+        def cfg_int(key: str, default: int = 0, minimum: int = 0) -> int:
+            calls.append((key, default, minimum))
+            if configured is None:
+                return default
+            return max(minimum, configured)  # type: ignore[arg-type]
+
+        namespace: dict[str, object] = {}
+        _extract_constants(DAILY_PATH, ('_MARRY_MEMBER_COST_DEFAULT',), namespace)
+        _extract(DAILY_PATH, ('_marry_member_cost',), namespace)
+        namespace.update({'economy_enabled': lambda: economy, '_cfg_int': cfg_int})
+        return namespace['_marry_member_cost'](), calls  # type: ignore[operator]
+
+    def test_default_is_thirty(self) -> None:
+        cost, calls = self._cost()
+        self.assertEqual(cost, 30)
+        # 单价必须来自配置项，否则控制台改价改不动
+        self.assertEqual(calls, [('DailyWifeMarryMemberCost', 30, 0)])
+
+    def test_configured_price_wins(self) -> None:
+        cost, _ = self._cost(configured=88)
+        self.assertEqual(cost, 88)
+
+    def test_zero_price_is_free(self) -> None:
+        cost, _ = self._cost(configured=0)
+        self.assertEqual(cost, 0)
+
+    def test_closed_economy_is_free_without_reading_config(self) -> None:
+        cost, calls = self._cost(economy=False, configured=88)
+        self.assertEqual(cost, 0)
+        self.assertEqual(calls, [])
 
 
 class StrongMarryRegistrationTests(unittest.TestCase):
