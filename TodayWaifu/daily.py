@@ -64,6 +64,7 @@ from .shared import (
     default_wife_mode,
     _daily_bucket_name,
     _husband_available,
+    _member_by_user_id,
     _pick_group_member,
     _save_daily_record,
     group_game_view_sv,
@@ -87,6 +88,8 @@ from .shared import (
     default_wife_game_label,
     _send_member_daily_image,
     _get_event_target_user_id,
+    _send_plain_member_avatar,
+    _fetch_member_avatar_bytes,
     _get_other_daily_wife_name,
     husband_kind_for_wife_mode,
     _send_marry_member_result_image,
@@ -851,6 +854,18 @@ async def _send_assign_husband(bot: Bot, ev: Event, target: str = 'husband') -> 
     await _send_assign_wife(bot, ev, target)
 
 
+async def _show_marry_member(bot: Bot, ev: Event, record: WifeRecord) -> list[str] | None:
+    """把一条「娶到的群友」记录发出去；文案是否附带由 DailyWifeSendText 决定。"""
+    text = _build_member_text(record.to_member(), 'marry') if bool(_cfg('DailyWifeSendText')) else None
+    return await _send_marry_member_result_image(
+        bot,
+        record.to_member(),
+        text,
+        ev.user_id,
+        ev.group_id is not None,
+    )
+
+
 async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
     if not _marry_member_enabled():
         return
@@ -859,16 +874,6 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
         return await _safe_send(bot, '这个命令只能在群聊里使用。')
 
     user_key = _user_key(ev)
-
-    async def _show_member(record: WifeRecord) -> None:
-        text = _build_member_text(record.to_member(), 'marry') if bool(_cfg('DailyWifeSendText')) else None
-        return await _send_marry_member_result_image(
-            bot,
-            record.to_member(),
-            text,
-            ev.user_id,
-            ev.group_id is not None,
-        )
 
     # 锁内只读取「今天是否已娶过」的结论，头像下载与发送一律放到锁外：原本在临界区里
     # 直接 await 发送，同群任何一条命令都要等这次头像下载 + 网络往返走完才能继续。
@@ -887,7 +892,7 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
     if refusal is not None:
         return await _safe_send(bot, refusal)
     if existing_record is not None:
-        return await _show_member(existing_record)
+        return await _show_marry_member(bot, ev, existing_record)
 
     member = await _pick_group_member(ev, _event_rng(ev))
     if member is None:
@@ -912,7 +917,7 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
             await _save_daily_records(ev, [('marry_members', user_key, record_dict)])
 
     if reused_record is not None:
-        return await _show_member(reused_record)
+        return await _show_marry_member(bot, ev, reused_record)
 
     text = _build_member_text(member, 'marry') if bool(_cfg('DailyWifeSendText')) else None
     await _send_marry_member_result_image(
@@ -922,6 +927,97 @@ async def _send_group_member_wife(bot: Bot, ev: Event) -> list[str] | None:
         ev.user_id,
         ev.group_id is not None,
     )
+
+
+async def _send_marry_member_by_target(bot: Bot, ev: Event) -> list[str] | None:
+    """强娶：把用户指定的群友娶为今日互动对象（艾特、QQ 号、官机 openid 三种形态）。
+
+    与「娶群友」共用同一个 ``marry_members`` 桶，所以两条命令共享「每天一个、离婚当天
+    不可再娶」的约束；差别只在目标由用户指定。随机路径取不到头像时能换下一个候选，
+    指定路径没有备选，因此「本群查不到这个人」「这个人的头像拿不到」都必须明确回给
+    用户，不能静默换一个人充数。
+
+    头像在落库之前取到：指定的只有一个人，先写记录再发现发不出去的话，今天唯一的群友
+    名额就被一个看不见的结果占掉了，用户明天才能再试。
+    """
+    if not _marry_member_enabled():
+        return
+    logger.info(f'{LOG_PREFIX} 用户 {ev.user_id} 触发了强娶命令')
+    if not ev.group_id:
+        return await _safe_send(bot, '这个命令只能在群聊里使用。')
+
+    target_user_id = _get_event_target_user_id(ev)
+    if not target_user_id:
+        return await _safe_send(
+            bot,
+            '要强娶谁？请艾特对方，或在命令后面写对方 QQ。\n'
+            'QQ 官方机器人等没有 QQ 号的平台，直接艾特对方即可。',
+        )
+    # 解析结果与自身/机器人同 ID 时直接拒绝：强娶自己或娶机器人不是用户想要的结果
+    self_ids = {str(ev.user_id)}
+    for attr in ('bot_self_id', 'real_bot_id', 'self_id'):
+        value = str(getattr(ev, attr, '') or '').strip()
+        if value:
+            self_ids.add(value)
+    if target_user_id in self_ids:
+        return await _safe_send(bot, '不能强娶自己哦~')
+
+    user_key = _user_key(ev)
+    refusal: str | None = None
+    existing_record: WifeRecord | None = None
+    async with _daily_context_lock(ev):
+        context = await _load_daily_context(ev)
+        current = context.setdefault('marry_members', {}).get(user_key)
+        if isinstance(current, dict):
+            if current.get('divorced'):
+                refusal = '你今天已经和群友离婚了，明天再来吧~'
+            else:
+                existing_record = _record_from_dict(current)
+
+    if refusal is not None:
+        return await _safe_send(bot, refusal)
+    if existing_record is not None:
+        # 重复发同一个人按幂等处理：连点两次不该报错，也不该白跑一次网络
+        if existing_record.record_type == 'member' and str(existing_record.target_user_id or '') == target_user_id:
+            return await _show_marry_member(bot, ev, existing_record)
+        return await _safe_send(
+            bot,
+            f'你今天已经娶了「{existing_record.name}」，每天只能娶一个，明天再来吧~',
+        )
+
+    member = await _member_by_user_id(ev, target_user_id)
+    if member is None:
+        return await _safe_send(bot, '本群里没有找到这位群友，请确认对方在本群，或直接艾特一下对方。')
+    if not member.avatar:
+        return await _safe_send(bot, '这位群友的头像取不到，暂时娶不了，稍后再试试~')
+
+    avatar = await _fetch_member_avatar_bytes(member)
+    if avatar is None:
+        return await _safe_send(bot, '这位群友的头像暂时没取到，稍后再试试~')
+
+    logger.info(
+        f'{LOG_PREFIX} marry_member_by_target user={ev.user_id} group={ev.group_id} '
+        f'member={member.name} qq={member.user_id}'
+    )
+    record = WifeRecord.from_member(member)
+    record_dict = _record_to_dict(record, ev, ev.user_id)
+    reused_record: WifeRecord | None = None
+    async with _daily_context_lock(ev):
+        # 头像下载在锁外完成，期间同一用户可能已并发落库一条记录：以先落库的为准，
+        # 否则后到的写入会把记录换掉，用户刚看到的头像与「今日群友」对不上。
+        latest_context = await _load_daily_context(ev)
+        latest = latest_context.setdefault('marry_members', {}).get(user_key)
+        latest_record = _record_from_dict(latest) if isinstance(latest, dict) else None
+        if latest_record is not None and not (isinstance(latest, dict) and latest.get('divorced')):
+            reused_record = latest_record
+        else:
+            await _save_daily_records(ev, [('marry_members', user_key, record_dict)])
+
+    if reused_record is not None:
+        return await _show_marry_member(bot, ev, reused_record)
+
+    text = _build_member_text(member, 'marry') if bool(_cfg('DailyWifeSendText')) else None
+    await _send_plain_member_avatar(bot, avatar, text, ev.user_id, ev.group_id is not None)
 
 
 async def _send_group_member_petpet(bot: Bot, ev: Event) -> list[str] | None:
@@ -1741,6 +1837,38 @@ daily_subcommand_sv.on_fullmatch(('今日老公 列表', '今日老公列表'), 
 )
 async def group_member_wife(bot: Bot, ev: Event) -> None:
     await _send_group_member_wife(bot, ev)
+
+
+# 与抢夺一致地成对注册：带目标的消息（艾特后的富文本、或「强娶 123456」）命中 prefix，
+# 只发命令词时命中 fullmatch 并由同一实现给出用法提示，两条路径不会各自漂移。
+@marry_member_sv.on_prefix(
+    ('强娶', '强娶群友'),
+    block=True,
+    to_ai="""把指定的群友娶为今日互动对象。
+    当用户说“强娶 @某人”“强娶 12345678”时调用；只能在群聊使用。
+    Args:
+        text: 艾特群里的人，或在命令后面写对方 QQ 号；官机直接艾特对方。
+    """,
+    covers=['指定一位本群成员作为今日互动对象（艾特或 QQ 号，官机可艾特）'],
+    aliases=['今日老婆·强娶'],
+)
+async def group_member_wife_by_target(bot: Bot, ev: Event) -> None:
+    await _send_marry_member_by_target(bot, ev)
+
+
+@marry_member_sv.on_fullmatch(
+    ('强娶', '强娶群友'),
+    block=True,
+    to_ai="""显示强娶的用法与前提条件。
+    当用户只发了“强娶”而没有指定对象时调用。
+    Args:
+        text: 无需参数，留空。
+    """,
+    covers=['显示强娶的用法：艾特对方或写对方 QQ'],
+    aliases=['今日老婆·强娶'],
+)
+async def group_member_wife_by_target_usage(bot: Bot, ev: Event) -> None:
+    await _send_marry_member_by_target(bot, ev)
 
 
 @marry_member_sv.on_fullmatch(

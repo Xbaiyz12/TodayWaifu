@@ -224,11 +224,11 @@
       },
       {
         "key": "DailyWifeMarryGroupMemberEnabled",
-        "expr": "GsBoolConfig('启用娶群友', '开启后可使用「娶群友」命令，从本群 GSCore 成员缓存里抽取群友', False)"
+        "expr": "GsBoolConfig('启用娶群友', '开启后可使用「娶群友」与「强娶」：前者从本群 GSCore 成员缓存里随机抽取，后者按艾特或 QQ 号指定群友（官机直接艾特）；两条命令共用每天一个的名额', False)"
       },
       {
         "key": "DailyWifeMarryGroupMemberTextTemplate",
-        "expr": "GsStrConfig('娶群友文字模板', '「娶群友」命令的文字说明模板，可用变量：{name} 群友昵称，{user_id} 群友 QQ', '你娶到的群友是{name}')"
+        "expr": "GsStrConfig('娶群友/强娶文字模板', '「娶群友」「强娶」的文字说明模板，可用变量：{name} 群友昵称，{user_id} 群友 QQ', '你娶到的群友是{name}')"
       },
       {
         "key": "_DividerDailyHusband",
@@ -560,6 +560,16 @@
       "file": "TodayWaifu/daily.py",
       "function": "group_member_wife",
       "decorator": "marry_member_sv.on_fullmatch(('娶群友', '取群友'), block=True, to_ai='随机抽取当前群里的一个群友作为今日互动对象。\\n    当用户说“娶群友”“随机娶一个群友”“帮我抽个群友”时调用；只能在群聊使用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['从当前群成员中随机抽取一位作为今日互动对象'], aliases=['今日老婆·娶群友', '今日老婆·抽群友'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "group_member_wife_by_target",
+      "decorator": "marry_member_sv.on_prefix(('强娶', '强娶群友'), block=True, to_ai='把指定的群友娶为今日互动对象。\\n    当用户说“强娶 @某人”“强娶 12345678”时调用；只能在群聊使用。\\n    Args:\\n        text: 艾特群里的人，或在命令后面写对方 QQ 号；官机直接艾特对方。\\n    ', covers=['指定一位本群成员作为今日互动对象（艾特或 QQ 号，官机可艾特）'], aliases=['今日老婆·强娶'])"
+    },
+    {
+      "file": "TodayWaifu/daily.py",
+      "function": "group_member_wife_by_target_usage",
+      "decorator": "marry_member_sv.on_fullmatch(('强娶', '强娶群友'), block=True, to_ai='显示强娶的用法与前提条件。\\n    当用户只发了“强娶”而没有指定对象时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['显示强娶的用法：艾特对方或写对方 QQ'], aliases=['今日老婆·强娶'])"
     },
     {
       "file": "TodayWaifu/daily.py",

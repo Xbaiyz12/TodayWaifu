@@ -287,12 +287,13 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
     ),
     'DailyWifeMarryGroupMemberEnabled': GsBoolConfig(
         '启用娶群友',
-        '开启后可使用「娶群友」命令，从本群 GSCore 成员缓存里抽取群友',
+        '开启后可使用「娶群友」与「强娶」：前者从本群 GSCore 成员缓存里随机抽取，'
+        '后者按艾特或 QQ 号指定群友（官机直接艾特）；两条命令共用每天一个的名额',
         False,
     ),
     'DailyWifeMarryGroupMemberTextTemplate': GsStrConfig(
-        '娶群友文字模板',
-        '「娶群友」命令的文字说明模板，可用变量：{name} 群友昵称，{user_id} 群友 QQ',
+        '娶群友/强娶文字模板',
+        '「娶群友」「强娶」的文字说明模板，可用变量：{name} 群友昵称，{user_id} 群友 QQ',
         '你娶到的群友是{name}',
     ),
     '_DividerDailyHusband': GsDivider('今日老公', ''),

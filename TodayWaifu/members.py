@@ -248,6 +248,40 @@ async def _pick_group_member(
     return None
 
 
+async def _member_by_user_id(ev: Event, user_id: str | int) -> MemberCandidate | None:
+    """按用户标识精确解析一位本群成员，查不到时返回 None。
+
+    「强娶」要的是一个确定的人，随机路径（`_pick_group_member`）帮不上忙。名字与头像的
+    取值口径必须与随机路径一致：群名单里的昵称就是本群视角最准确的一份，改群名片后立即
+    生效，所以优先用它。
+
+    名单本身是「本群说过话的人」的快照（CoreUser 由 Core 每 60 秒批量刷写），刚进群或
+    还没发过言的成员可能缺行，官机更可能整个拿不到名单，因此未命中时再按 (群, 用户)
+    精确查一次库。返回的 avatar 已解析成可公开访问的 URL，空串表示这个人的头像拿不到。
+    """
+    target = str(user_id).strip()
+    if not target:
+        return None
+
+    for member in await _load_group_member_candidates(ev):
+        if str(member.user_id) == target:
+            avatar = _resolve_member_avatar(member.user_id, member.avatar)
+            return MemberCandidate(member.name, member.user_id, avatar)
+
+    if not ev.group_id:
+        return None
+    try:
+        row = await CoreUser.base_select_data(user_id=target, group_id=str(ev.group_id))
+    except SQLAlchemyError as exc:
+        logger.warning(f'{LOG_PREFIX} 精确查询群成员失败: {exc}')
+        return None
+    if row is None:
+        # 不在本群（或从未在库里留下记录）：没有昵称也没有头像，取不到就明确回「找不到」
+        return None
+    name = usable_name(row.user_name, target) or placeholder_name(target)
+    return MemberCandidate(name, target, _resolve_member_avatar(target, row.user_icon))
+
+
 async def _roll_group_member_wife(
     ev: Event,
     user_id: str | int | None = None,

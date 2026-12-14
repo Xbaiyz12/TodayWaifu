@@ -100,6 +100,7 @@ from .gallery import (
 )
 from .members import (
     _qq_avatar_url,
+    _member_by_user_id,
     _pick_group_member,
     _valid_member_text,
     _member_probability,
@@ -125,6 +126,8 @@ from .senders import (
     _send_daily_result_image,
     _send_member_daily_image,
     _send_shota_result_image,
+    _send_plain_member_avatar,
+    _fetch_member_avatar_bytes,
     stop_image_delivery_workers,
     _fit_image_message_from_path,
     start_image_delivery_workers,
@@ -462,6 +465,7 @@ __all__ = [
     '_resolve_default_role_pile_root',
     '_resolve_member_avatar',
     '_resolve_member_candidate_avatar',
+    '_member_by_user_id',
     '_resolve_nte_custom_panel_root',
     '_resolve_nte_default_panel_root',
     '_resolve_role_map_path',
@@ -475,6 +479,8 @@ __all__ = [
     '_send_member_petpet',
     '_send_member_daily_image',
     '_send_marry_member_result_image',
+    '_send_plain_member_avatar',
+    '_fetch_member_avatar_bytes',
     '_qq_bot_mode_enabled',
     '_is_official_qq_event',
     '_blockquote_markdown',
