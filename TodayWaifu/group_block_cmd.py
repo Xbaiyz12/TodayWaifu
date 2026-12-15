@@ -32,7 +32,10 @@ REMOVE_COMMANDS = ('解除拉黑群', '取消拉黑群', '解封本群')
 # 「拉黑群 本群」这类写法也放行；除了当前群号本身，其它群号一律拒绝。
 _OWN_GROUP_WORDS = ('本群', '当前群', '本群号')
 _PLUGIN_NAME = 'TodayWaifu'
-_SAVE_FAILED = '保存失败：未找到配置项或配置文件不可写，请检查 data/TodayWaifu/config.json 的权限。'
+_SAVE_FAILED = (
+    '保存失败：群标识格式无法识别，或未找到配置项/配置文件不可写，'
+    '请检查 data/TodayWaifu/config.json 的权限。'
+)
 
 # 记录「本插件给这个 SV 追加了哪些群号」的对象属性名。
 # 记在 SV 实例上而不是模块全局：插件模块被重载时 SV 是单例、对象还在，跟着模块

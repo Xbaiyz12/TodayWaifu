@@ -29,6 +29,8 @@ SHARED_PATH = PLUGIN / 'shared.py'
 
 GROUP = '666666'
 OTHER_GROUP = '777777'
+# QQ 官方机器人没有数字群号，事件里的 group_id 是 32 位十六进制 group_openid
+OFFICIAL_GROUP = 'C323B3F02ABC51812D15213A9F97A79D'
 
 
 # ── 存储模块：替身配置 + 按文件路径加载 ─────────────────────────────────────
@@ -123,6 +125,25 @@ class GroupBlocklistStorageTests(unittest.TestCase):
     def test_add_rejects_non_group_number(self) -> None:
         self.assertEqual(self.module.add_blocked_group('abc'), [])
         self.assertEqual(self.config.data, [])
+
+    def test_qq_official_group_openid_is_accepted_as_group_id(self) -> None:
+        # 官机群没有数字群号：只认纯数字会让官机里发「拉黑群」被判成非法群号并回保存失败
+        self.config.data = []
+
+        added = self.module.add_blocked_group(OFFICIAL_GROUP)
+
+        self.assertEqual(added, [OFFICIAL_GROUP])
+        self.assertEqual(self.config.data, [OFFICIAL_GROUP])
+        self.assertTrue(self.module.is_group_blocked(OFFICIAL_GROUP))
+
+    def test_qq_official_openid_can_be_removed_and_keeps_case(self) -> None:
+        self.config.data = [OFFICIAL_GROUP]
+
+        removed = self.module.remove_blocked_group(f' {OFFICIAL_GROUP} ')
+
+        self.assertEqual(removed, [OFFICIAL_GROUP])
+        self.assertEqual(self.config.data, [])
+        self.assertFalse(self.module.is_group_blocked(OFFICIAL_GROUP))
 
     def test_remove_drops_only_the_target(self) -> None:
         self.config.data = ['111111', GROUP, '222222']
@@ -389,6 +410,29 @@ class GroupBlockCommandTests(unittest.IsolatedAsyncioTestCase):
                 namespace, mocks = self._build(add=[GROUP])
                 await namespace['block_current_group'](object(), _ev(text=text))
                 mocks['add'].assert_called_once_with(GROUP)
+
+    async def test_block_accepts_qq_official_openid_group(self) -> None:
+        for text in ('', OFFICIAL_GROUP):
+            with self.subTest(text=text):
+                namespace, mocks = self._build(add=[OFFICIAL_GROUP])
+                await namespace['block_current_group'](
+                    object(), _ev(group_id=OFFICIAL_GROUP, text=text)
+                )
+                mocks['add'].assert_called_once_with(OFFICIAL_GROUP)
+                mocks['apply'].assert_called_once()
+                self.assertIn('不再响应', mocks['send'].await_args.args[1])
+
+    async def test_block_openid_is_synced_into_sv_black_list(self) -> None:
+        # 拦截依赖 core 的 sv.black_list：openid 必须原样写入，否则官机群里拉不黑
+        sv = _FakeSV('今日老婆-每日抽取')
+        namespace, svs, manage = ApplyBlockedGroupsTests()._build(
+            blocked={OFFICIAL_GROUP}, sVs=[sv]
+        )
+
+        namespace['apply_blocked_groups']()
+
+        self.assertEqual(sv.black_list, [OFFICIAL_GROUP])
+        self.assertEqual(manage.black_list, [])
 
     async def test_block_success_reports_silence_and_how_to_recover(self) -> None:
         namespace, mocks = self._build(add=[GROUP])

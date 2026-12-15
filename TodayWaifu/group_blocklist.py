@@ -8,6 +8,10 @@
 为什么名单要过滤「像群号」的条目：控制台手填可能混进备注、空行或中文，若原样
 当成群号去比对，既会污染清单，也会让人误以为某个名字被拉黑了。无效条目在读取时
 直接忽略，保存时一并剔除。
+
+群标识不只有纯数字群号：QQ 官方机器人没有群号，事件里的 group_id 是 32 位
+十六进制 group_openid。两种形态都要接受，否则官机群里发「拉黑群」会被误判成
+非法群号而报「保存失败」。
 """
 
 from __future__ import annotations
@@ -20,8 +24,10 @@ CONFIG_KEY = 'DailyWifeBlockedGroups'
 
 # 控制台手填时可能用中文逗号、英文逗号、分号或空白分隔，统一按分隔符切开
 _SEPARATOR = re.compile(r'[,，;；\s]+')
-# QQ 群号是纯数字；放宽到 5~15 位，兼容不同平台的群标识长度
-_GROUP_ID_RE = re.compile(r'\d{5,15}')
+# QQ 群号是纯数字；放宽到 5~15 位，兼容不同平台的数字群标识
+# QQ 官方机器人的 group_openid 是 32 位十六进制，按原样保存（core 按精确字符串匹配）
+_NUMERIC_GROUP_RE = re.compile(r'\d{5,15}')
+_OPENID_GROUP_RE = re.compile(r'[0-9A-Fa-f]{32}')
 
 
 def _split_items(raw: object) -> list[str]:
@@ -41,12 +47,12 @@ def normalize_group_id(value: object) -> str:
     bool 会通过 str() 变成 'True' 自然不匹配数字，无需单独判断；float 的
     '12345.0' 同样不匹配，避免控制台把群号存成数字后再被误判。
     """
-    if value is None:
+    if value is None or isinstance(value, bool):
         return ''
     text = str(value).strip()
-    if not _GROUP_ID_RE.fullmatch(text):
-        return ''
-    return text
+    if _NUMERIC_GROUP_RE.fullmatch(text) or _OPENID_GROUP_RE.fullmatch(text):
+        return text
+    return ''
 
 
 def load_blocked_groups() -> list[str]:
