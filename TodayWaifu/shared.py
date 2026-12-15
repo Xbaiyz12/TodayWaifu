@@ -586,8 +586,8 @@ def _is_master(ev: Event) -> bool:
     """是否为「主人级」用户：GsCore 全局主人，或本插件配置的主人权限白名单。
 
     白名单只作用于今日老婆插件，因此不能去改 core_config 的 masters：
-    那会扩散到其它插件的鉴权。这里统一在入口处并集，使抢老婆、Debug、指定免费
-    等所有既有判定自动继承同一套语义。
+    那会扩散到其它插件的鉴权。这里统一在入口处并集，使抢老婆、Debug、指定免费、
+    群管理指令等所有既有判定自动继承同一套语义。
     """
     masters = core_config.get_config('masters')
     user_id = str(ev.user_id)
@@ -602,16 +602,22 @@ def _is_specify_free(ev: Event) -> bool:
 
 
 def _is_group_manager(ev: Event) -> bool:
-    """群主（pm=2）与群管理员（pm=3）可管理本群，主人 0 / 超管 1 一并放行。
+    """群主（pm=2）/群管理员（pm=3）与主人（0/超管 1/插件主人白名单）可管理本群。
 
     core 的 pm 是「小于等于即通过」的语义，故用上界判断。取不到 user_pm 时按普通成员
     处理：权限字段异常时宁可让管理员再发一次，也不能变成人人可操作。
+
+    QQ 官方机器人等平台不提供群成员身份（事件里所有人都是 pm=6，平台也没有查询群主/
+    管理员的接口），无法靠 pm 自动识别。这类场景由主人把群管理员加入本插件「主人权限
+    白名单」后经 `_is_master` 放行，避免为了可用而向全体群员开放群管理指令。
     """
     try:
         pm = int(getattr(ev, 'user_pm', 6))
     except (TypeError, ValueError):
         return False
-    return pm <= 3
+    if pm <= 3:
+        return True
+    return _is_master(ev)
 
 
 def _prune_daily_context_state() -> None:

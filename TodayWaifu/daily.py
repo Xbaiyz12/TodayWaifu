@@ -57,6 +57,7 @@ from .shared import (
     load_group_names,
     _daily_item_title,
     _daily_pool_group,
+    _is_group_manager,
     _pick_role_record,
     _record_from_dict,
     assign_husband_sv,
@@ -1537,16 +1538,12 @@ default_game_sv.on_fullmatch(
 
 
 def _can_edit_group_game(ev: Event) -> bool:
-    """群主（pm=2）与群管理员（pm=3）即可改本群设置，主人 0 / 超管 1 一并放行。
+    """能否改本群默认游戏：与「拉黑群」共用群管理判定，不另立一套权限口径。
 
-    core 的 pm 是「小于等于即通过」的语义，故这里用上界判断。取不到 user_pm 时按普通成员
-    处理：权限字段异常时宁可让管理员再发一次，也不能变成人人可改。
+    除 core 的群主/群管理/主人身份外，插件「主人权限白名单」也放行——QQ 官方机器人
+    不提供群身份，官机群的管理员只能靠主人名单授权。
     """
-    try:
-        pm = int(getattr(ev, 'user_pm', 6))
-    except (TypeError, ValueError):
-        return False
-    return pm <= 3
+    return _is_group_manager(ev)
 
 
 def _group_game_argument(ev: Event) -> str:

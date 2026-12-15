@@ -220,25 +220,43 @@ def _extract(path: Path, names: tuple[str, ...], namespace: dict[str, object]) -
 
 
 class GroupManagerPermissionTests(unittest.TestCase):
-    def _fn(self):
-        namespace: dict[str, object] = {}
-        _extract(SHARED_PATH, ('_is_group_manager',), namespace)
+    def _fn(self, *, core_masters: list[str] | None = None, whitelist: list[str] | None = None):
+        namespace: dict[str, object] = {
+            'core_config': SimpleNamespace(
+                get_config=lambda key: list(core_masters or []) if key == 'masters' else []
+            ),
+            'whitelist_ids': lambda: set(whitelist or []),
+        }
+        _extract(SHARED_PATH, ('_is_master', '_is_group_manager'), namespace)
         return namespace['_is_group_manager']
 
     def test_owner_admin_master_superuser_pass(self) -> None:
         is_manager = self._fn()
         for pm in (0, 1, 2, 3):
-            self.assertTrue(is_manager(SimpleNamespace(user_pm=pm)), pm)
+            self.assertTrue(is_manager(SimpleNamespace(user_pm=pm, user_id='10001')), pm)
 
     def test_ordinary_member_is_refused(self) -> None:
         is_manager = self._fn()
-        self.assertFalse(is_manager(SimpleNamespace(user_pm=6)))
+        self.assertFalse(is_manager(SimpleNamespace(user_pm=6, user_id='10001')))
+
+    def test_plugin_whitelist_grants_manager_rights_on_roleless_platform(self) -> None:
+        # QQ 官方机器人所有成员都是 pm=6：主人名单内的管理员必须能通过，否则永远报没权限
+        is_manager = self._fn(whitelist=['OFFICIAL_ADMIN'])
+        self.assertTrue(is_manager(SimpleNamespace(user_pm=6, user_id='OFFICIAL_ADMIN')))
+
+    def test_core_master_is_granted_even_when_pm_is_member(self) -> None:
+        is_manager = self._fn(core_masters=['MASTER'])
+        self.assertTrue(is_manager(SimpleNamespace(user_pm=6, user_id='MASTER')))
+
+    def test_other_members_are_still_refused_with_whitelist_configured(self) -> None:
+        is_manager = self._fn(core_masters=['MASTER'], whitelist=['OFFICIAL_ADMIN'])
+        self.assertFalse(is_manager(SimpleNamespace(user_pm=6, user_id='STRANGER')))
 
     def test_missing_or_broken_pm_fails_closed(self) -> None:
         is_manager = self._fn()
-        self.assertFalse(is_manager(SimpleNamespace()))
-        self.assertFalse(is_manager(SimpleNamespace(user_pm='abc')))
-        self.assertFalse(is_manager(SimpleNamespace(user_pm=None)))
+        self.assertFalse(is_manager(SimpleNamespace(user_id='10001')))
+        self.assertFalse(is_manager(SimpleNamespace(user_pm='abc', user_id='10001')))
+        self.assertFalse(is_manager(SimpleNamespace(user_pm=None, user_id='10001')))
 
 
 # ── SV 静默拦截 ─────────────────────────────────────────────────────────────
@@ -348,6 +366,7 @@ class GroupBlockCommandTests(unittest.IsolatedAsyncioTestCase):
         self,
         *,
         manager: bool = True,
+        official: bool = False,
         add: list[str] | None = None,
         remove: list[str] | None = None,
         blocked: set[str] | None = None,
@@ -360,15 +379,24 @@ class GroupBlockCommandTests(unittest.IsolatedAsyncioTestCase):
         namespace: dict[str, object] = {
             '_safe_send': safe_send,
             '_is_group_manager': lambda ev: manager,
+            '_is_official_qq_event': lambda ev: official,
             'add_blocked_group': add_mock,
             'remove_blocked_group': remove_mock,
             'is_group_blocked': lambda gid: str(gid) in state,
             'apply_blocked_groups': apply,
         }
-        _extract_constants(CMD_PATH, ('_OWN_GROUP_WORDS', '_SAVE_FAILED'), namespace)
+        _extract_constants(
+            CMD_PATH, ('_OWN_GROUP_WORDS', '_SAVE_FAILED', '_OFFICIAL_ROLE_HINT'), namespace
+        )
         _extract(
             CMD_PATH,
-            ('_command_argument', '_group_target', 'block_current_group', 'unblock_current_group'),
+            (
+                '_command_argument',
+                '_group_target',
+                '_permission_denied',
+                'block_current_group',
+                'unblock_current_group',
+            ),
             namespace,
         )
         return namespace, {
@@ -384,8 +412,21 @@ class GroupBlockCommandTests(unittest.IsolatedAsyncioTestCase):
         await namespace['block_current_group'](object(), _ev())
 
         self.assertIn('群主或群管理员', mocks['send'].await_args.args[1])
+        self.assertNotIn('主人白名单', mocks['send'].await_args.args[1])
         mocks['add'].assert_not_called()
         mocks['apply'].assert_not_called()
+
+    async def test_official_bot_refusal_explains_whitelist_workaround(self) -> None:
+        # 官机拿不到群身份，真正的群管需要知道能让主人怎么授权，否则永远卡在「没权限」
+        namespace, mocks = self._build(manager=False, official=True)
+
+        await namespace['block_current_group'](object(), _ev())
+
+        message = mocks['send'].await_args.args[1]
+        self.assertIn('群主或群管理员', message)
+        self.assertIn('添加主人白名单', message)
+        self.assertIn('无法自动识别', message)
+        mocks['add'].assert_not_called()
 
     async def test_block_refuses_private_chat(self) -> None:
         namespace, mocks = self._build()

@@ -123,7 +123,8 @@ async def add_master_whitelist(bot: Bot, ev: Event) -> None:
     await _safe_send(
         bot,
         f'已加入主人权限白名单：{", ".join(added)}\n'
-        '白名单用户在本插件内与主人同权限：指定角色免费、抢老婆不受每日次数限制、可用 Debug 预览。',
+        '白名单用户在本插件内与主人同权限：指定角色免费、抢老婆不受每日次数限制、'
+        '可用 Debug 预览、可管理本群（设置本群默认游戏、拉黑/解除拉黑群）。',
     )
 
 

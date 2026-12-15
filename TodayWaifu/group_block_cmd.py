@@ -19,6 +19,7 @@ from .shared import (
     _safe_send,
     group_block_sv,
     _is_group_manager,
+    _is_official_qq_event,
 )
 from .group_blocklist import (
     is_group_blocked,
@@ -36,6 +37,20 @@ _SAVE_FAILED = (
     '保存失败：群标识格式无法识别，或未找到配置项/配置文件不可写，'
     '请检查 data/TodayWaifu/config.json 的权限。'
 )
+# QQ 官方机器人的事件没有群主/管理员字段（平台也不提供查询接口），所有人都是 pm=6；
+# 不说明原因的话，真正的群管理只会一直收到「只有群主或群管理员」却无从解决。
+_OFFICIAL_ROLE_HINT = (
+    '\nQQ 官方机器人不提供群身份，无法自动识别群主/管理员；'
+    '请让机器人主人发送「添加主人白名单 @你」把你加入本插件白名单后再试。'
+)
+
+
+def _permission_denied(ev: Event, action: str) -> str:
+    """权限不足提示；官机额外说明为何识别不了、以及主人在哪里授权。"""
+    message = f'只有群主或群管理员可以{action}。'
+    if _is_official_qq_event(ev):
+        message += _OFFICIAL_ROLE_HINT
+    return message
 
 # 记录「本插件给这个 SV 追加了哪些群号」的对象属性名。
 # 记在 SV 实例上而不是模块全局：插件模块被重载时 SV 是单例、对象还在，跟着模块
@@ -123,7 +138,7 @@ async def block_current_group(bot: Bot, ev: Event) -> None:
     if refusal is not None:
         return await _safe_send(bot, refusal)
     if not _is_group_manager(ev):
-        return await _safe_send(bot, '只有群主或群管理员可以拉黑本群。')
+        return await _safe_send(bot, _permission_denied(ev, '拉黑本群'))
 
     added = add_blocked_group(group_id)
     if not added:
@@ -166,7 +181,7 @@ async def unblock_current_group(bot: Bot, ev: Event) -> None:
     if refusal is not None:
         return await _safe_send(bot, refusal)
     if not _is_group_manager(ev):
-        return await _safe_send(bot, '只有群主或群管理员可以解除本群拉黑。')
+        return await _safe_send(bot, _permission_denied(ev, '解除本群拉黑'))
 
     removed = remove_blocked_group(group_id)
     if not removed:

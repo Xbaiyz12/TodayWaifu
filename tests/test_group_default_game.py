@@ -155,7 +155,11 @@ class GroupGamePermissionTests(unittest.TestCase):
     """core 的 pm 是「小于等于即通过」，判定必须按上界写。"""
 
     def setUp(self) -> None:
-        self.can_edit = _extract_function(DAILY_PATH, '_can_edit_group_game', {'Event': object})
+        self.namespace: dict = {'Event': object, '_is_master': lambda ev: False}
+        self.namespace['_is_group_manager'] = _extract_function(
+            SHARED_PATH, '_is_group_manager', self.namespace
+        )
+        self.can_edit = _extract_function(DAILY_PATH, '_can_edit_group_game', self.namespace)
 
     def test_group_owner_and_admin_can_edit(self) -> None:
         self.assertTrue(self.can_edit(_FakeEvent(2)))  # 群主
@@ -164,6 +168,15 @@ class GroupGamePermissionTests(unittest.TestCase):
     def test_master_and_superuser_can_edit(self) -> None:
         self.assertTrue(self.can_edit(_FakeEvent(0)))
         self.assertTrue(self.can_edit(_FakeEvent(1)))
+
+    def test_plugin_whitelist_can_edit_on_roleless_platform(self) -> None:
+        # QQ 官方机器人把群管也报成 pm=6：白名单放行必须与「拉黑群」同口径
+        namespace: dict = {'Event': object, '_is_master': lambda ev: True}
+        namespace['_is_group_manager'] = _extract_function(
+            SHARED_PATH, '_is_group_manager', namespace
+        )
+        can_edit = _extract_function(DAILY_PATH, '_can_edit_group_game', namespace)
+        self.assertTrue(can_edit(_FakeEvent(6)))
 
     def test_normal_member_cannot_edit(self) -> None:
         self.assertFalse(self.can_edit(_FakeEvent(6)))
