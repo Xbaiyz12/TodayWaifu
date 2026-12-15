@@ -304,6 +304,10 @@ daily_normal_wife_sv = SV('今日老婆-普通老婆', priority=10)
 # 积分查询：只查自己、只在群里用。不挂 pm——core 对权限不足是静默跳过，
 # 用户发出去只会看到「机器人没反应」，而不是「你没权限」。
 points_view_sv = SV('今日老婆-积分查询', priority=3)
+# 拉黑群：权限是「群主 + 群管理」（pm<=3），由处理器内部判定并给出明确原因，
+# 因此不挂 pm。它也是唯一不受拉黑名单拦截的 SV：被拉黑的群里只有这条恢复通道还能回话，
+# 否则拉黑一旦发出就只能改控制台配置文件才能解开。
+group_block_sv = SV('今日老婆-拉黑群', priority=2)
 
 
 __all__ = [
@@ -426,6 +430,7 @@ __all__ = [
     'get_role_quote',
     '_is_master',
     '_is_gs_master',
+    '_is_group_manager',
     '_is_secondhand_wife',
     '_is_untouchable_wife',
     '_is_valid_image_ref',
@@ -540,6 +545,7 @@ __all__ = [
     'loli_manage_sv',
     'loli_sv',
     'points_view_sv',
+    'group_block_sv',
     'shota_sv',
     'marry_member_sv',
     'pgr_wife_sv',
@@ -593,6 +599,19 @@ def _is_master(ev: Event) -> bool:
 def _is_specify_free(ev: Event) -> bool:
     """指定角色免费判定：主人与白名单用户免费，其余用户按配置扣积分。"""
     return _is_master(ev)
+
+
+def _is_group_manager(ev: Event) -> bool:
+    """群主（pm=2）与群管理员（pm=3）可管理本群，主人 0 / 超管 1 一并放行。
+
+    core 的 pm 是「小于等于即通过」的语义，故用上界判断。取不到 user_pm 时按普通成员
+    处理：权限字段异常时宁可让管理员再发一次，也不能变成人人可操作。
+    """
+    try:
+        pm = int(getattr(ev, 'user_pm', 6))
+    except (TypeError, ValueError):
+        return False
+    return pm <= 3
 
 
 def _prune_daily_context_state() -> None:

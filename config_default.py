@@ -354,6 +354,13 @@ CONFIG_DEFAULT: Dict[str, GSC] = {
         '只影响今日老婆插件，不改变 GsCore 全局主人名单。',
         [],
     ),
+    '_DividerGroupBlock': GsDivider('拉黑群', ''),
+    'DailyWifeBlockedGroups': GsListStrConfig(
+        '拉黑群名单',
+        '填写群号列表；名单内的群在本插件内完全静默：不响应任何命令，也不抽卡、不扣积分，'
+        '其它插件不受影响。群主/群管理员可在群里发送「拉黑群」加入、发送「解除拉黑群」移出。',
+        [],
+    ),
     '_DividerRob': GsDivider('抢夺设置', ''),
     'DailyWifeRobProtectedUsers': GsListStrConfig(
         '抢老婆/抢老公保护 QQ',

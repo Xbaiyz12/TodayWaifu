@@ -287,6 +287,14 @@
         "expr": "GsListStrConfig('主人权限白名单 QQ', '填写 QQ 号或 openid 列表；名单内的用户在本插件内享有与主人相同的权限：指定角色免费、抢老婆不受每日次数限制、可使用 Debug 预览。只影响今日老婆插件，不改变 GsCore 全局主人名单。', [])"
       },
       {
+        "key": "_DividerGroupBlock",
+        "expr": "GsDivider('拉黑群', '')"
+      },
+      {
+        "key": "DailyWifeBlockedGroups",
+        "expr": "GsListStrConfig('拉黑群名单', '填写群号列表；名单内的群在本插件内完全静默：不响应任何命令，也不抽卡、不扣积分，其它插件不受影响。群主/群管理员可在群里发送「拉黑群」加入、发送「解除拉黑群」移出。', [])"
+      },
+      {
         "key": "_DividerRob",
         "expr": "GsDivider('抢夺设置', '')"
       },
@@ -724,6 +732,26 @@
       "file": "TodayWaifu/gift.py",
       "function": "gift_shota_reject",
       "decorator": "gift_sv.on_fullmatch(('拒绝正太赠送', '拒绝送正太'), block=True, to_ai='拒绝接收别人赠送的今日正太。\\n    当用户说“拒绝正太赠送”“拒绝送正太”时调用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['拒绝他人赠送的正太'], aliases=['今日老婆·拒绝送正太'])"
+    },
+    {
+      "file": "TodayWaifu/group_block_cmd.py",
+      "function": "block_current_group",
+      "decorator": "group_block_sv.on_fullmatch(ADD_COMMANDS, block=True, to_ai='把当前群加入今日老婆插件的免打扰名单（群主/群管理员可用）。\\n    当用户说“拉黑群”“拉黑本群”时调用；只能在群里使用。\\n    Args:\\n        text: 无需参数，留空；也可写“本群”。\\n    ', covers=['群主/群管理员把当前群拉黑：本插件在本群不再响应任何命令，也不扣积分'], aliases=['今日老婆·拉黑群', '今日老婆·拉黑本群'])"
+    },
+    {
+      "file": "TodayWaifu/group_block_cmd.py",
+      "function": "block_current_group",
+      "decorator": "group_block_sv.on_prefix(ADD_COMMANDS, block=True, to_ai='把当前群加入今日老婆插件的免打扰名单（群主/群管理员可用）。\\n    当用户说“拉黑群”“拉黑本群”时调用；只能在群里使用。\\n    Args:\\n        text: 无需参数，留空；也可写“本群”。\\n    ', covers=['群主/群管理员把当前群拉黑：本插件在本群不再响应任何命令，也不扣积分'], aliases=['今日老婆·拉黑群', '今日老婆·拉黑本群'])"
+    },
+    {
+      "file": "TodayWaifu/group_block_cmd.py",
+      "function": "unblock_current_group",
+      "decorator": "group_block_sv.on_fullmatch(REMOVE_COMMANDS, block=True, to_ai='把当前群移出今日老婆插件的免打扰名单（群主/群管理员可用）。\\n    当用户说“解除拉黑群”“取消拉黑群”“解封本群”时调用；只能在群里使用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['群主/群管理员解除本群拉黑，恢复正常响应'], aliases=['今日老婆·解除拉黑群', '今日老婆·取消拉黑群'])"
+    },
+    {
+      "file": "TodayWaifu/group_block_cmd.py",
+      "function": "unblock_current_group",
+      "decorator": "group_block_sv.on_prefix(REMOVE_COMMANDS, block=True, to_ai='把当前群移出今日老婆插件的免打扰名单（群主/群管理员可用）。\\n    当用户说“解除拉黑群”“取消拉黑群”“解封本群”时调用；只能在群里使用。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['群主/群管理员解除本群拉黑，恢复正常响应'], aliases=['今日老婆·解除拉黑群', '今日老婆·取消拉黑群'])"
     },
     {
       "file": "TodayWaifu/help.py",
