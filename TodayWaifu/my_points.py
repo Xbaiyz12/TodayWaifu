@@ -103,7 +103,7 @@ async def my_points(bot: Bot, ev: Event) -> None:
         )
     )
     # 与帮助图同一套判定：官机上压不进上限的图送进上传接口会触发 5 次重试、白等 60 秒。
-    fitted = await _fit_channel_image(data, ev.bot)
+    fitted = await _fit_channel_image(data, bot)
     if fitted is None:
         return await _safe_send(bot, '积分卡片超过了官方机器人能发的体积上限，本次没有发出来~')
     await _safe_send(bot, await _image_message(fitted))

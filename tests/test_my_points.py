@@ -94,7 +94,8 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
         return namespace['my_points'], send, get_balance, render
 
     def _event(self, group_id: str | None = '100') -> SimpleNamespace:
-        return SimpleNamespace(group_id=group_id, user_id=USER, bot_id='onebot', bot=None)
+        # Event 没有 bot 属性：bot 只作为处理器参数传入，不能从事件上找
+        return SimpleNamespace(group_id=group_id, user_id=USER, bot_id='onebot')
 
     def _card(self, render: Mock) -> dict[str, object]:
         return dict(render.call_args.kwargs)
@@ -107,6 +108,19 @@ class MyPointsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._card(render)['balance'], 321)
         # 图片才是回复本身：只算不画就等于「命令没反应」
         self.assertEqual(send.await_args.args[1], 'IMG')
+
+    async def test_channel_fit_receives_handler_bot(self) -> None:
+        """回归：曾写 `_fit_channel_image(data, ev.bot)`，Event 没有 bot 属性，每次都抛
+        AttributeError 导致图发不出来，用户看到的正是「我的积分没反应」。
+        """
+        handler, send, _, _ = self._build()
+        bot = object()
+        await handler(bot, self._event())
+
+        fit = handler.__globals__['_fit_channel_image']
+        fit.assert_awaited_once()
+        self.assertIs(fit.await_args.args[1], bot)
+        self.assertIs(send.await_args.args[0], bot)
 
     async def test_private_chat_is_refused_without_querying(self) -> None:
         handler, send, get_balance, _ = self._build()
