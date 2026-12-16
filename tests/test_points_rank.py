@@ -12,13 +12,18 @@
 from __future__ import annotations
 
 import ast
+import sys
+import time
+import types
+import random
 import asyncio
+import tempfile
 import unittest
 import functools
 from types import SimpleNamespace
 from pathlib import Path
 from dataclasses import dataclass
-from unittest.mock import Mock, AsyncMock
+from unittest.mock import Mock, AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / 'TodayWaifu' / 'points_rank.py'
@@ -33,6 +38,7 @@ class RankEntry:
     points: int
     is_me: bool = False
     avatar: bytes | None = None
+
 
 USER = '20001'
 PNG = b'\x89PNG-fake'
@@ -175,9 +181,7 @@ class RankCommandTests(unittest.IsolatedAsyncioTestCase):
         send = AsyncMock(return_value=[])
         get_map = AsyncMock(side_effect=error) if error else AsyncMock(return_value=points or {})
         get_top = AsyncMock(side_effect=error) if error else AsyncMock(return_value=top or [])
-        get_balance = (
-            AsyncMock(side_effect=balance_error) if balance_error else AsyncMock(return_value=balance)
-        )
+        get_balance = AsyncMock(side_effect=balance_error) if balance_error else AsyncMock(return_value=balance)
         render = Mock(return_value=PNG)
 
         async def inline(func, *args):  # noqa: ANN001 - 替代 run_blocking，原地执行
@@ -217,6 +221,7 @@ class RankCommandTests(unittest.IsolatedAsyncioTestCase):
                 '_resolve_member_avatar': lambda user_id, source: '',
                 '_download_member_avatar': lambda url: None,
                 '_fetch_avatars': AsyncMock(return_value={}),
+                '_fetch_wife_background': AsyncMock(return_value=None),
                 'render_rank_card': render,
                 '_fit_channel_image': AsyncMock(return_value=PNG),
                 '_image_message': AsyncMock(return_value='IMG'),
@@ -376,10 +381,179 @@ class RankCommandTests(unittest.IsolatedAsyncioTestCase):
         mocks['render'].assert_called_once()
         self.assertEqual(mocks['send'].await_args.args[1], 'IMG')
 
-    async def test_unshrinkable_image_is_reported_instead_of_dropped_silently(self) -> None:
-        namespace, mocks = self._build(
-            members=(self._member('1', '甲'),), points={'1': 300}
+    async def test_wife_background_bytes_reach_the_renderer(self) -> None:
+        # 排行卡用老婆立绘当底：取到的字节要原样传给渲染层；取不到时传 None 由渲染层回退渐变
+        namespace, mocks = self._build(members=(self._member('1', '甲'),), points={'1': 300})
+        namespace['_fetch_wife_background'] = AsyncMock(return_value=b'WIFE-BG')  # type: ignore[assignment]
+        await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
+        self.assertEqual(mocks['render'].call_args.kwargs['background'], b'WIFE-BG')
+
+        namespace, mocks = self._build(members=(self._member('1', '甲'),), points={'1': 300})
+        await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
+        self.assertIsNone(mocks['render'].call_args.kwargs['background'])
+
+    async def test_background_fetch_failure_never_blocks_the_board(self) -> None:
+        # 背景图只是装饰：候选加载/下载任何异常都吞成 None，绝不能把榜单变成报错
+        called: list[str] = []
+
+        async def boom() -> bytes | None:
+            called.append('boom')
+            raise RuntimeError('图库挂了')
+
+        ns = _load(
+            ('_fetch_wife_background', '_BACKGROUND_BUDGET_SECONDS'),
+            {
+                'asyncio': asyncio,
+                '_resolve_wife_background': boom,
+                'logger': SimpleNamespace(debug=lambda *a, **k: None),
+                'LOG_PREFIX': '[test]',
+            },
         )
+        self.assertIsNone(await ns['_fetch_wife_background']())  # type: ignore[operator]
+        self.assertEqual(called, ['boom'])
+
+    def _background_namespace(
+        self,
+        *,
+        images: tuple[str, ...],
+        cached: dict[str, bytes] | None = None,
+        download: AsyncMock | None = None,
+        local_bytes: bytes | None = None,
+    ) -> tuple[dict[str, object], AsyncMock]:
+        """抽出背景取图函数，并把相对导入替换成可控的假模块（缓存/图库/本地文件）。"""
+        roles = (SimpleNamespace(images=images),) if images else ()
+        load_candidates = AsyncMock(return_value=(roles or None, None))
+        read_cache = Mock(side_effect=lambda root, url: (cached or {}).get(url))
+        read_file = Mock(return_value=local_bytes if local_bytes is not None else b'LOCAL')
+        download = download or AsyncMock(return_value=None)
+
+        modules: dict[str, object] = {
+            'review_pkg': types.ModuleType('review_pkg'),
+            'review_pkg.sub': types.ModuleType('review_pkg.sub'),
+            'review_pkg.sub.paths': types.ModuleType('review_pkg.sub.paths'),
+            'review_pkg.sub.gallery': types.ModuleType('review_pkg.sub.gallery'),
+            'review_pkg.sub.file_cache': types.ModuleType('review_pkg.sub.file_cache'),
+        }
+        paths_mod = modules['review_pkg.sub.paths']
+        paths_mod._gallery_image_cache_root = lambda: Path('/fake/cache')  # type: ignore[attr-defined]
+        gallery_mod = modules['review_pkg.sub.gallery']
+        gallery_mod._load_candidates = load_candidates  # type: ignore[attr-defined]
+        gallery_mod._download_image = download  # type: ignore[attr-defined]
+        file_cache_mod = modules['review_pkg.sub.file_cache']
+        file_cache_mod.read_url_cache = read_cache  # type: ignore[attr-defined]
+        file_cache_mod.read_file_bytes_cached = read_file  # type: ignore[attr-defined]
+
+        async def inline(func, *args):  # noqa: ANN001 - 替代 run_blocking，原地执行
+            return func(*args)
+
+        # 被测函数在调用时才做相对导入，假模块必须保留到断言结束之后
+        patcher = patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        ns = _load(
+            (
+                '_fetch_wife_background',
+                '_resolve_wife_background',
+                '_BACKGROUND_BUDGET_SECONDS',
+                '_BACKGROUND_CACHE_SCAN',
+                '_BACKGROUND_DOWNLOAD_TRIES',
+            ),
+            {
+                'asyncio': asyncio,
+                'random': random,
+                'Path': Path,
+                'run_blocking': inline,
+                'logger': SimpleNamespace(debug=lambda *a, **k: None, warning=lambda *a, **k: None),
+                'LOG_PREFIX': '[test]',
+                '__name__': 'review_pkg.sub.points_rank',
+                '__package__': 'review_pkg.sub',
+            },
+        )
+        return ns, download
+
+    async def test_background_uses_cached_wife_image_without_downloading(self) -> None:
+        # 缓存优先：命中已落盘的图库缓存时立即返回，零网络请求
+        url = 'https://img.example/a.png'
+        ns, download = self._background_namespace(images=(url,), cached={url: b'CACHED'})
+        self.assertEqual(await ns['_fetch_wife_background'](), b'CACHED')  # type: ignore[operator]
+        download.assert_not_awaited()
+
+    async def test_background_downloads_http_ref_when_cache_is_empty(self) -> None:
+        # 缓存抽查全空才下载兜底，且只下载 http 候选
+        url = 'https://img.example/a.png'
+        download = AsyncMock(return_value=b'DOWNLOADED')
+        ns, _ = self._background_namespace(images=('/missing/local.png', url), download=download)
+        self.assertEqual(await ns['_fetch_wife_background'](), b'DOWNLOADED')  # type: ignore[operator]
+        download.assert_awaited_once_with(url)
+
+    async def test_background_reads_existing_local_wife_image(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / 'wife.png'
+            local.write_bytes(b'x')
+            ns, download = self._background_namespace(images=(str(local),), local_bytes=b'LOCAL')
+            self.assertEqual(await ns['_fetch_wife_background'](), b'LOCAL')  # type: ignore[operator]
+            download.assert_not_awaited()
+
+    async def test_background_without_candidates_falls_back_silently(self) -> None:
+        ns, download = self._background_namespace(images=())
+        self.assertIsNone(await ns['_fetch_wife_background']())  # type: ignore[operator]
+        download.assert_not_awaited()
+
+    async def test_background_gives_up_after_its_time_budget(self) -> None:
+        async def slow() -> bytes | None:
+            await asyncio.sleep(5)
+            return b'LATE'
+
+        ns = _load(
+            ('_fetch_wife_background', '_BACKGROUND_BUDGET_SECONDS'),
+            {
+                'asyncio': asyncio,
+                '_resolve_wife_background': slow,
+                'logger': SimpleNamespace(debug=lambda *a, **k: None),
+                'LOG_PREFIX': '[test]',
+            },
+        )
+        ns['_BACKGROUND_BUDGET_SECONDS'] = 0.05
+        started = time.monotonic()
+        self.assertIsNone(await ns['_fetch_wife_background']())  # type: ignore[operator]
+        self.assertLess(time.monotonic() - started, 1.0)
+
+    async def test_personal_card_avatar_is_fetched_for_a_caller_below_the_cut(self) -> None:
+        # 自己不在前 20 时榜单里没有自己的行，个人成绩卡的头像要单独补抓并传进渲染层
+        namespace, mocks = self._build(top=[('1', 300)], balance=88, ahead=42, names={'1': '甲'})
+        namespace['_fetch_avatars'] = AsyncMock(return_value={str(USER): b'ME-AV'})  # type: ignore[assignment]
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+
+        fetched = namespace['_fetch_avatars'].await_args.args[0]
+        self.assertEqual([row.user_id for row in fetched], ['1', str(USER)])
+        kwargs = mocks['render'].call_args.kwargs
+        self.assertEqual(kwargs['me_avatar'], b'ME-AV')
+        self.assertEqual(kwargs['me_rank'], 43)
+
+    async def test_personal_card_avatar_source_comes_from_the_member_list(self) -> None:
+        members = tuple(self._member(str(index), f'成员{index}') for index in range(20)) + (
+            self._member(str(USER), '我', 'https://avatar.example/me.png'),
+        )
+        points = {member.user_id: 1000 - index for index, member in enumerate(members)}
+        namespace, _mocks = self._build(members=members, points=points)
+        await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
+
+        fetched = namespace['_fetch_avatars'].await_args.args[0]
+        mine = [row for row in fetched if row.user_id == str(USER)]
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(mine[0].avatar, 'https://avatar.example/me.png')
+
+    async def test_caller_already_on_the_board_is_not_fetched_twice(self) -> None:
+        namespace, _mocks = self._build(
+            top=[('1', 300), (str(USER), 200)], balance=200, names={'1': '甲', str(USER): '我'}
+        )
+        await namespace['_send_global_rank'](object(), self._event())  # type: ignore[operator]
+
+        fetched = namespace['_fetch_avatars'].await_args.args[0]
+        self.assertEqual([row.user_id for row in fetched], ['1', str(USER)])
+
+    async def test_unshrinkable_image_is_reported_instead_of_dropped_silently(self) -> None:
+        namespace, mocks = self._build(members=(self._member('1', '甲'),), points={'1': 300})
         namespace['_fit_channel_image'] = AsyncMock(return_value=None)  # type: ignore[assignment]
         await namespace['_send_points_rank'](object(), self._event())  # type: ignore[operator]
 

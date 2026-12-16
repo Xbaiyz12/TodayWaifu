@@ -17,7 +17,9 @@
 
 from __future__ import annotations
 
+import random
 import asyncio
+from pathlib import Path
 from functools import partial
 from dataclasses import dataclass
 from collections.abc import Mapping, Sequence
@@ -61,6 +63,12 @@ _AVATAR_BUDGET_SECONDS = 8.0
 
 _RANK_FOOTER = 'TODAY WAIFU · 积分跨群共用'
 
+# 卡片背景图的总预算、缓存抽查张数与未命中缓存时的下载尝试次数：背景只是装饰，
+# 取图不能让「积分排行」变慢或失败。
+_BACKGROUND_BUDGET_SECONDS = 2.5
+_BACKGROUND_CACHE_SCAN = 80
+_BACKGROUND_DOWNLOAD_TRIES = 2
+
 
 @dataclass(frozen=True)
 class RankRow:
@@ -89,11 +97,7 @@ def _rank_rows(
     并不存在的胜负。
     """
     sources = avatars or {}
-    entries = [
-        (user_id, names.get(user_id) or user_id, value)
-        for user_id, value in points.items()
-        if value > 0
-    ]
+    entries = [(user_id, names.get(user_id) or user_id, value) for user_id, value in points.items() if value > 0]
     # 同分时按昵称、再按 ID 排：不排序的话，同分行的先后取决于数据库返回顺序，
     # 同一份数据两次查询可能给出不同的名次，用户会以为自己的分数变了。
     entries.sort(key=lambda item: (-item[2], item[1], item[0]))
@@ -102,9 +106,7 @@ def _rank_rows(
     previous_rank = 0
     for position, (user_id, name, value) in enumerate(entries, start=1):
         rank = previous_rank if value == previous_points else position
-        rows.append(
-            RankRow(user_id=user_id, name=name, points=value, rank=rank, avatar=sources.get(user_id, ''))
-        )
+        rows.append(RankRow(user_id=user_id, name=name, points=value, rank=rank, avatar=sources.get(user_id, '')))
         previous_points = value
         previous_rank = rank
     return rows
@@ -112,10 +114,7 @@ def _rank_rows(
 
 def _empty_hint(daily_reward: int, scope: str = '本群') -> str:
     """空榜的说明：指向「怎么得到第一分」，而不是给一张空图。"""
-    return (
-        f'{scope}还没有人拿到积分～\n'
-        f'每天第一次抽卡会发放 {daily_reward} 分（老婆、老公、萝莉、正太各一次）。'
-    )
+    return f'{scope}还没有人拿到积分～\n每天第一次抽卡会发放 {daily_reward} 分（老婆、老公、萝莉、正太各一次）。'
 
 
 def _board_note(rows: Sequence[RankRow], me_id: str, daily_reward: int) -> str:
@@ -179,6 +178,64 @@ async def _fetch_avatars(rows: Sequence[RankRow]) -> dict[str, bytes]:
     return avatars
 
 
+async def _fetch_wife_background() -> bytes | None:
+    """随机取一张老婆立绘当排行卡背景；取不到、超时或出错都返回 None，渲染层回退默认渐变。
+
+    背景只是装饰，绝不能拖慢甚至拖垮榜单：整段限时 `_BACKGROUND_BUDGET_SECONDS`，且
+    优先在已落盘的图库缓存里随机挑（命中即时返回，零网络请求），缓存全空才尝试下载。
+    """
+    try:
+        return await asyncio.wait_for(_resolve_wife_background(), timeout=_BACKGROUND_BUDGET_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - 背景是装饰，任何异常都不该影响榜单出图
+        logger.debug(f'{LOG_PREFIX} 获取排行背景图失败: {exc!r}')
+        return None
+
+
+async def _resolve_wife_background() -> bytes | None:
+    """按「缓存优先、下载兜底」取一张老婆图；候选池与「今日老婆」共用同一套。"""
+    # 延迟导入：gallery 依赖链较重，且避免与积分模块在导入期互相牵连。
+    from .paths import _gallery_image_cache_root
+    from .gallery import _download_image, _load_candidates
+    from .file_cache import read_url_cache, read_file_bytes_cached
+
+    # shield：外层总预算超时只会放弃等待，不会取消候选加载/下载的共享任务——它们可能
+    # 正被「今日老婆」等其它协程共用，取消会把别人一起拖下水。
+    candidates, _ = await asyncio.shield(_load_candidates('wife'))
+    if not candidates:
+        return None
+    refs = [ref for role in candidates for ref in role.images if ref]
+    if not refs:
+        return None
+    random.shuffle(refs)
+    cache_root = _gallery_image_cache_root()
+
+    for ref in refs[:_BACKGROUND_CACHE_SCAN]:
+        if ref.startswith(('http://', 'https://')):
+            data = await run_blocking(read_url_cache, cache_root, ref)
+            if data:
+                return data
+            continue
+        path = Path(ref)
+        if not await run_blocking(path.is_file):
+            continue
+        try:
+            return await run_blocking(read_file_bytes_cached, path)
+        except OSError:
+            continue
+
+    # 抽查范围内全未命中缓存：只试下载前两张 http 候选，耗时由外层总预算截断。
+    http_refs = [ref for ref in refs if ref.startswith(('http://', 'https://'))]
+    for ref in http_refs[:_BACKGROUND_DOWNLOAD_TRIES]:
+        try:
+            data = await asyncio.shield(_download_image(ref))
+        except Exception as exc:  # noqa: BLE001 - 单张下载失败只换下一张，不影响出图
+            logger.debug(f'{LOG_PREFIX} 下载排行背景候选失败: {exc!r}')
+            continue
+        if data:
+            return data
+    return None
+
+
 async def _send_rank_image(
     bot: Bot,
     *,
@@ -187,10 +244,25 @@ async def _send_rank_image(
     rows: Sequence[RankRow],
     me_id: str,
     note: str = '',
+    me_name: str = '',
+    me_points: int | None = None,
+    me_rank: int | None = None,
+    me_avatar_source: str = '',
 ) -> None:
-    """把前 N 行渲染成卡片并发送：抓头像 → 排版 → 按通道压缩 → 发送。"""
+    """把前 N 行渲染成卡片并发送：抓头像 → 排版 → 按通道压缩 → 发送。
+
+    `me_name/me_points/me_rank` 是当前用户自己的成绩，供卡片顶部的个人成绩玻璃卡
+    展示——自己不在前 N 名时榜单里没有那一行，只能由调用方传进来；此时再补抓一张
+    自己的头像（`me_avatar_source` 是平台上报的头像地址）喂给个人卡，抓不到就由
+    渲染层画首字占位圆。
+    """
     top = list(rows[:_RANK_LIMIT])
-    avatars = await _fetch_avatars(top)
+    fetch_rows = list(top)
+    if me_id and not any(row.user_id == me_id for row in top):
+        # 自己不在榜内：个人成绩卡仍要显示头像，并进同一批并发抓取，不额外拖慢出图。
+        fetch_rows.append(RankRow(user_id=me_id, name=me_name, points=0, rank=0, avatar=me_avatar_source))
+    # 头像与背景图并排抓：背景只等自己的预算，不会把头像的总耗时再加一遍。
+    avatars, background = await asyncio.gather(_fetch_avatars(fetch_rows), _fetch_wife_background())
     entries = [
         RankEntry(
             rank=row.rank,
@@ -209,6 +281,11 @@ async def _send_rank_image(
             rows=entries,
             footer=_RANK_FOOTER,
             me_note=note,
+            me_name=me_name,
+            me_points=me_points,
+            me_rank=me_rank,
+            me_avatar=avatars.get(me_id),
+            background=background,
         )
     )
     # 与帮助图同一套判定：官机上压不进上限的图送进上传接口会触发 5 次重试、白等 60 秒，
@@ -253,6 +330,7 @@ async def _send_points_rank(bot: Bot, ev: Event) -> None:
 
     total = len(rows)
     subtitle = f'本群共 {total} 人上榜' + (f' · 显示前 {_RANK_LIMIT} 名' if total > _RANK_LIMIT else '')
+    me_row = next((row for row in rows if row.user_id == me_id), None)
     await _send_rank_image(
         bot,
         title='本群积分排行',
@@ -260,6 +338,10 @@ async def _send_points_rank(bot: Bot, ev: Event) -> None:
         rows=rows,
         me_id=me_id,
         note=_board_note(rows, me_id, daily_points()),
+        me_name=names.get(me_id) or name_from_event(ev),
+        me_points=me_row.points if me_row is not None else 0,
+        me_rank=me_row.rank if me_row is not None else None,
+        me_avatar_source=avatars.get(me_id, ''),
     )
 
 
@@ -302,19 +384,26 @@ async def _send_global_rank(bot: Bot, ev: Event) -> None:
     rows = _rank_rows(points, names)
 
     note = ''
+    me_row = next((row for row in rows if row.user_id == me_id), None)
+    me_points: int | None = me_row.points if me_row is not None else None
+    me_rank: int | None = me_row.rank if me_row is not None else None
     if me_id not in top_ids:
         try:
             balance = await _get_balance(me_id, ev.bot_id)
+            me_points = balance
             if balance > 0:
-                rank = await _count_users_above(ev.bot_id, balance) + 1
-                note = _global_note(me_id, top_ids, balance, rank, daily_points())
+                me_rank = await _count_users_above(ev.bot_id, balance) + 1
+                note = _global_note(me_id, top_ids, balance, me_rank, daily_points())
             else:
                 note = _global_note(me_id, top_ids, 0, 0, daily_points())
         except RuntimeError as exc:
             # 名次算不出来不该拖累榜单本身：先出榜，底部明说这次取不到名次——
             # 不能让「查询失败」伪装成「你还没有积分」，那会把用户引向错误结论。
             logger.warning(f'{LOG_PREFIX} 计算全服名次失败: {exc}')
+            me_points = None
+            me_rank = None
             note = '暂时算不出你的名次（查询失败），榜单本身不受影响，稍后再试。'
+    me_name = names.get(me_id) or usable_name(name_from_event(ev), me_id) or placeholder_name(me_id)
 
     await _send_rank_image(
         bot,
@@ -323,6 +412,9 @@ async def _send_global_rank(bot: Bot, ev: Event) -> None:
         rows=rows,
         me_id=me_id,
         note=note,
+        me_name=me_name,
+        me_points=me_points,
+        me_rank=me_rank,
     )
 
 
