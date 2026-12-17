@@ -446,7 +446,7 @@
     {
       "file": "TodayWaifu/daily.py",
       "function": "daily_wife_prefix",
-      "decorator": "specify_wife_sv.on_prefix(('今日老婆', '娶婆娘', 'jrlp', 'qlp'), block=True, to_ai='为当前用户指定今天的老婆角色。\\n    仅当用户明确指定老婆角色名时调用；随机抽取请调 daily_wife_full，查列表请调 daily_wife_list。\\n    Args:\\n        text: 指定的老婆角色名，例如“今汐”“长离”；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定老婆'])"
+      "decorator": "specify_wife_sv.on_prefix(('今日老婆', '娶婆娘', 'jrlp', 'qlp'), block=True, to_ai='为当前用户指定今天的老婆角色。\\n    无需写游戏名：直接写角色名即可，会自动在已开启的作品池里匹配（默认游戏优先）；\\n    仅当用户明确指定老婆角色名时调用；随机抽取请调 daily_wife_full，查列表请调 daily_wife_list。\\n    Args:\\n        text: 指定的老婆角色名，例如“今汐”“阿芙”；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日老婆（无需写游戏名，自动匹配已开启作品；需指定老婆服务权限）'], aliases=['今日老婆·指定老婆'])"
     },
     {
       "file": "TodayWaifu/daily.py",

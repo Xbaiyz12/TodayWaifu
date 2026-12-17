@@ -439,16 +439,14 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
         candidates, error = await _load_candidates(mode)
         if error or not candidates:
             return await _safe_send(bot, error or '没有找到可用角色。')
+        needle = specified_name.casefold()
         target_candidates = [
             c
             for c in candidates
-            if c.name == specified_name
+            if _normalize_role_name(c.name).casefold() == needle
             or (
                 mode == 'normal'
-                and (
-                    specified_name.casefold() in c.name.casefold()
-                    or any(specified_name.casefold() in str(r_id).casefold() for r_id in c.role_ids)
-                )
+                and (needle in c.name.casefold() or any(needle in str(r_id).casefold() for r_id in c.role_ids))
             )
         ]
         if not target_candidates:
@@ -600,7 +598,16 @@ async def _send_daily_wife(bot: Bot, ev: Event, mode: str = 'wife', specified_na
                 f'没有找到可用的{title}角色。',
             )
         if specified_name:
-            target_candidates = [c for c in candidates if c.name == specified_name]
+            needle = specified_name.casefold()
+            target_candidates = [
+                c
+                for c in candidates
+                if _normalize_role_name(c.name).casefold() == needle
+                or (
+                    mode == 'normal'
+                    and (needle in c.name.casefold() or any(needle in str(r_id).casefold() for r_id in c.role_ids))
+                )
+            ]
             if not target_candidates:
                 return await _safe_send(
                     bot,
@@ -1137,14 +1144,69 @@ def _default_wife_mode(group_id: str | int | None = None) -> str:
     return mode
 
 
+# 「今日老婆 角色名」跨池查找用的固定顺序：默认游戏排最前（常见路径只加载一个池），
+# 其余按固定顺序补齐。只列参与「今日老婆」的游戏池；普通老婆有独立指令。
+_SPECIFY_WIFE_MODE_ORDER: tuple[str, ...] = ('wife', 'nte', 'pgr', 'endfield', 'silver')
+_SPECIFY_WIFE_MODE_FLAGS: dict[str, tuple[str, bool]] = {
+    'nte': ('DailyWifeNteEnabled', False),
+    'pgr': ('DailyWifePgrEnabled', True),
+    'endfield': ('DailyWifeEndfieldEnabled', True),
+    'silver': ('DailyWifeSilverEnabled', True),
+}
+
+
+def _specify_mode_enabled(mode: str) -> bool:
+    """该老婆池当前能否参与指定：鸣潮没有独立开关，始终可用。"""
+    flag = _SPECIFY_WIFE_MODE_FLAGS.get(mode)
+    if flag is None:
+        return True
+    key, default = flag
+    return _cfg_bool(key, default)
+
+
+async def _resolve_specify_wife_mode(specified_name: str, default_mode: str) -> tuple[str, str | None]:
+    """为「今日老婆 角色名」确定角色所在的作品池，用户不必再写游戏名。
+
+    返回 ``(mode, error)``。默认游戏池优先：角色在默认池里就只加载这一个池；
+    找不到再按固定顺序查其余已开启的作品池。默认池加载失败的原始错误必须保留，
+    否则图库鉴权/令牌问题会被「未找到角色」盖住，用户会以为角色名写错了。
+    """
+    needle = _normalize_role_name(specified_name).casefold()
+    order = [default_mode]
+    for mode in _SPECIFY_WIFE_MODE_ORDER:
+        if mode != default_mode:
+            order.append(mode)
+    default_error: str | None = None
+    for mode in order:
+        if not _specify_mode_enabled(mode):
+            continue
+        candidates, error = await _load_candidates(mode)
+        if error or not candidates:
+            if mode == default_mode and error:
+                default_error = error
+            continue
+        for candidate in candidates:
+            if _normalize_role_name(candidate.name).casefold() == needle:
+                return mode, None
+    if default_error:
+        return default_mode, default_error
+    return default_mode, f'未找到名为“{specified_name}”的老婆角色。'
+
+
 async def _send_default_daily_wife(bot: Bot, ev: Event, specified_name: str = '') -> list[str] | None:
     """不带游戏名的「今日老婆」：按本群（或全局）默认游戏分发到对应作品的抽取实现。
 
+    带角色名指定时不要求写游戏名：自动在已开启的作品池里找这个角色（默认游戏优先），
+    找到后切到对应作品的池子，记录、文案与每日互斥都按那个作品走。
     战双有独立的抽取流程（自己的扣费、候选与文案），不能走 `_send_daily_wife`，故单独分叉。
     延迟导入是为了避开 pgr ↔ daily 的循环依赖：pgr 反向引用本模块的 `_build_text`。
     """
     # 传群号而非 None：不同群可以各自设定默认游戏，用全局值会让群设置形同虚设
     mode = _default_wife_mode(ev.group_id)
+    if specified_name:
+        mode, error = await _resolve_specify_wife_mode(specified_name, mode)
+        if error:
+            return await _safe_send(bot, error)
     if mode == 'pgr':
         from .pgr import _send_daily_pgr_wife
 
@@ -1182,11 +1244,12 @@ async def _send_wife_list(
     ('今日老婆', '娶婆娘', 'jrlp', 'qlp'),
     block=True,
     to_ai="""为当前用户指定今天的老婆角色。
+    无需写游戏名：直接写角色名即可，会自动在已开启的作品池里匹配（默认游戏优先）；
     仅当用户明确指定老婆角色名时调用；随机抽取请调 daily_wife_full，查列表请调 daily_wife_list。
     Args:
-        text: 指定的老婆角色名，例如“今汐”“长离”；需具备「今日老婆-指定老婆」服务权限（默认主人）。
+        text: 指定的老婆角色名，例如“今汐”“阿芙”；需具备「今日老婆-指定老婆」服务权限（默认主人）。
     """,
-    covers=['按角色名指定当前用户的今日老婆（需指定老婆服务权限）'],
+    covers=['按角色名指定当前用户的今日老婆（无需写游戏名，自动匹配已开启作品；需指定老婆服务权限）'],
     aliases=['今日老婆·指定老婆'],
 )
 async def daily_wife_prefix(bot: Bot, ev: Event) -> list[str] | None:
