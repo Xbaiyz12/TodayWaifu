@@ -427,6 +427,12 @@ class RoleAliasCommandTests(_AliasFixture):
         self.assertEqual(self.alias.load_role_aliases(), {'恶势力': '阿芙'})
         self.assertEqual(self._run_dynamic('remove_role_alias', '删除阿芙别名 恶势力'), '已删除【阿芙】的别名：恶势力')
 
+    def test_dynamic_remove_by_alias_without_aliases_keeps_siblings(self) -> None:
+        """「删除<某别名>别名」只删该别名，不把它当成角色引用而清空所属角色的全部别名。"""
+        self.alias.save_role_aliases({'恶势力': '灰姑娘', '厄什栗': '灰姑娘'})
+        self.assertEqual(self._run_dynamic('remove_role_alias', '删除恶势力别名'), '已删除别名：恶势力')
+        self.assertEqual(self.alias.load_role_aliases(), {'厄什栗': '灰姑娘'})
+
     def test_dynamic_view_unknown_role(self) -> None:
         self.assertEqual(self._run_dynamic('list_role_aliases', '查看灰姑娘别名'), '【灰姑娘】还没有设置别名。')
 

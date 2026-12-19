@@ -160,22 +160,23 @@ async def add_role_alias(bot: Bot, ev: Event) -> None:
 async def remove_role_alias(bot: Bot, ev: Event) -> None:
     if not _is_master(ev):
         return await _safe_send(bot, '只有主人可以删除角色别名。')
+    mapping = load_role_aliases()
+    canonical_by_folded = {owner.casefold(): owner for owner in mapping.values()}
+    alias_owner_by_folded = {alias.casefold(): owner for alias, owner in mapping.items()}
     dynamic = _dynamic_arguments(ev)
+    canonical: str | None
+    aliases: list[str] | None
     if dynamic is None:
         tokens = _split_arguments(ev.text)
         if not tokens:
             return await _safe_send(bot, _USAGE)
-
-        mapping = load_role_aliases()
-        canonical_by_folded = {owner.casefold(): owner for owner in mapping.values()}
-        alias_owner_by_folded = {alias.casefold(): owner for alias, owner in mapping.items()}
         first = tokens[0]
         folded = first.casefold()
         if len(tokens) == 1:
             if folded in canonical_by_folded:
                 # 只写角色名：清空该角色的全部别名
-                canonical: str | None = canonical_by_folded[folded]
-                aliases: list[str] | None = None
+                canonical = canonical_by_folded[folded]
+                aliases = None
             else:
                 # 只写一个词：按别名直接删除它，不限定归属；不存在时由下方给出未找到提示
                 canonical = None
@@ -192,19 +193,23 @@ async def remove_role_alias(bot: Bot, ev: Event) -> None:
                 canonical = first
             aliases = tokens[1:]
     else:
-        # 「删除灰姑娘别名 恶势力」：角色名位置明确，不写别名即清空该角色全部别名。
-        mapping = load_role_aliases()
-        canonical_by_folded = {owner.casefold(): owner for owner in mapping.values()}
-        alias_owner_by_folded = {alias.casefold(): owner for alias, owner in mapping.items()}
+        # 「删除灰姑娘别名 [别名…]」：角色名位置明确，不写别名即清空该角色的全部别名。
         role_name, alias_tokens = dynamic
         folded = role_name.casefold()
         if folded in canonical_by_folded:
             canonical = canonical_by_folded[folded]
+            aliases = alias_tokens or None
+        elif alias_tokens:
+            # 角色位置写了别名：折算到所属角色，只删后面列出的别名。
+            canonical = alias_owner_by_folded.get(folded, role_name)
+            aliases = alias_tokens
         elif folded in alias_owner_by_folded:
-            canonical = alias_owner_by_folded[folded]
+            # 只写「删除<某别名>别名」：只删这个别名，不顺手清空它所属角色的全部别名。
+            canonical = None
+            aliases = [role_name]
         else:
             canonical = role_name
-        aliases = alias_tokens if alias_tokens else None
+            aliases = None
         tokens = alias_tokens
 
     removed, saved = remove_role_aliases(canonical, aliases)
