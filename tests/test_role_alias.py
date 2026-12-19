@@ -283,6 +283,7 @@ class RoleAliasCommandTests(_AliasFixture):
         namespace.update(
             {
                 '_split_arguments': split_arguments,
+                '_dynamic_arguments': _extract_function(cmd_path, '_dynamic_arguments', namespace),
                 '_safe_send': fake_send,
                 '_is_master': lambda ev: self.is_master,
                 '_normalize_role_name': normalize,
@@ -298,11 +299,35 @@ class RoleAliasCommandTests(_AliasFixture):
             name: _extract_function(cmd_path, name, namespace)
             for name in ('add_role_alias', 'remove_role_alias', 'list_role_aliases')
         }
+        self.regexes = dict(_extract_assignment(cmd_path, '_ROLE_ALIAS_REGEXES', {}))
 
     def _run(self, handler_name: str, text: str) -> str:
         import asyncio
 
         ev = SimpleNamespace(text=text, user_id='1', group_id='1', bot_id='onebot', user_type='group')
+        asyncio.run(self.handlers[handler_name](object(), ev))
+        return self.sent[-1]
+
+    def _run_dynamic(self, handler_name: str, message: str) -> str:
+        """按真实触发方式用正则分组驱动处理器（动态「添加/删除/查看X别名」）。"""
+        import asyncio
+
+        matched = None
+        for pattern in self.regexes.values():
+            found = re.search(pattern, message)
+            if found:
+                matched = found
+                break
+        self.assertIsNotNone(matched, f'动态别名正则未命中: {message}')
+        assert matched is not None
+        ev = SimpleNamespace(
+            text='',
+            regex_dict=matched.groupdict(),
+            user_id='1',
+            group_id='1',
+            bot_id='onebot',
+            user_type='group',
+        )
         asyncio.run(self.handlers[handler_name](object(), ev))
         return self.sent[-1]
 
@@ -365,7 +390,7 @@ class RoleAliasCommandTests(_AliasFixture):
         self.assertEqual(
             self._run('list_role_aliases', ''),
             '还没有为任何角色设置别名。\n'
-            '用「添加角色别名 角色名 别名1 别名2」添加，例如：添加角色别名 灰姑娘 恶势力 厄什栗',
+            '用「添加<角色名>别名 <别名…>」添加，例如：添加灰姑娘别名 恶势力 厄什栗',
         )
         self.alias.save_role_aliases({'恶势力': '灰姑娘', '厄什栗': '灰姑娘', '小芙': '阿芙'})
         overview = self._run('list_role_aliases', '')
@@ -375,6 +400,44 @@ class RoleAliasCommandTests(_AliasFixture):
         self.assertEqual(self._run('list_role_aliases', '灰姑娘'), '【灰姑娘】的别名：厄什栗、恶势力')
         self.assertEqual(self._run('list_role_aliases', '恶势力'), '【灰姑娘】的别名：厄什栗、恶势力')
         self.assertEqual(self._run('list_role_aliases', '不存在'), '【不存在】还没有设置别名。')
+
+    def test_dynamic_add_delete_view_commands(self) -> None:
+        """「添加灰姑娘别名 恶势力 厄什栗」风格：角色名夹在动词与别名之间。"""
+        message = self._run_dynamic('add_role_alias', '添加灰姑娘别名 恶势力 厄什栗')
+        self.assertIn('已为【灰姑娘】添加别名：恶势力、厄什栗', message)
+        self.assertEqual(self.alias.load_role_aliases(), {'恶势力': '灰姑娘', '厄什栗': '灰姑娘'})
+
+        self.assertEqual(self._run_dynamic('list_role_aliases', '查看灰姑娘别名'), '【灰姑娘】的别名：厄什栗、恶势力')
+        # 只删指定别名，其他别名保留
+        self.assertIn('已删除【灰姑娘】的别名：恶势力', self._run_dynamic('remove_role_alias', '删除灰姑娘别名 恶势力'))
+        self.assertEqual(self.alias.load_role_aliases(), {'厄什栗': '灰姑娘'})
+        # 不写别名即清空该角色全部别名
+        no_alias = self._run_dynamic('remove_role_alias', '删除灰姑娘别名')
+        self.assertIn('已删除【灰姑娘】的别名：厄什栗', no_alias)
+        self.assertEqual(self.alias.load_role_aliases(), {})
+        self.assertEqual(self._run_dynamic('remove_role_alias', '删除灰姑娘别名'), '【灰姑娘】没有设置任何别名。')
+
+    def test_dynamic_add_without_aliases_shows_usage(self) -> None:
+        self.assertEqual(self._run_dynamic('add_role_alias', '添加灰姑娘别名'), 'USAGE')
+
+    def test_dynamic_remove_wrong_role_keeps_other_alias(self) -> None:
+        self.alias.save_role_aliases({'恶势力': '阿芙'})
+        message = self._run_dynamic('remove_role_alias', '删除灰姑娘别名 恶势力')
+        self.assertIn('没有找到要删除的别名', message)
+        self.assertEqual(self.alias.load_role_aliases(), {'恶势力': '阿芙'})
+        self.assertEqual(self._run_dynamic('remove_role_alias', '删除阿芙别名 恶势力'), '已删除【阿芙】的别名：恶势力')
+
+    def test_dynamic_view_unknown_role(self) -> None:
+        self.assertEqual(self._run_dynamic('list_role_aliases', '查看灰姑娘别名'), '【灰姑娘】还没有设置别名。')
+
+    def test_dynamic_regexes_do_not_capture_old_style_words_as_role(self) -> None:
+        """旧写法由 prefix/fullmatch 先处理；正则本身必须只匹配完整的动态句式。"""
+        self.assertIsNone(re.search(self.regexes['add'], '添加该死'))
+        self.assertIsNone(re.search(self.regexes['list'], '查看老婆列表'))
+        matched = re.search(self.regexes['remove'], '删除灰姑娘别名 恶势力 厄什栗')
+        self.assertIsNotNone(matched)
+        assert matched is not None
+        self.assertEqual(matched.groupdict(), {'role': '灰姑娘', 'aliases': '恶势力 厄什栗'})
 
 
 if __name__ == '__main__':
