@@ -281,6 +281,9 @@ review_view_sv = SV('今日老婆-审核查询', priority=2)
 master_whitelist_sv = SV('今日老婆-主人白名单设置', priority=2)
 # 查看单独放行：权限不足在 core 里是静默跳过，跟着设置走会像机器人没反应
 master_whitelist_view_sv = SV('今日老婆-主人白名单查询', priority=2)
+# 角色别名：增删是全局设置，由处理器内部按主人权限判定并给出明确提示；查看所有人可用。
+# 因此不挂 pm——core 对权限不足是静默跳过，非主人会以为机器人没反应。
+role_alias_sv = SV('今日老婆-角色别名', priority=2)
 specify_wife_sv = SV('今日老婆-指定老婆', pm=1, priority=2)
 wife_list_sv = SV('今日老婆-老婆列表', priority=3)
 husband_list_sv = SV('今日老婆-老公列表', priority=3)
@@ -549,6 +552,7 @@ __all__ = [
     'pgr_wife_sv',
     'review_admin_sv',
     'master_whitelist_sv',
+    'role_alias_sv',
     'master_whitelist_view_sv',
     'review_sv',
     'review_view_sv',

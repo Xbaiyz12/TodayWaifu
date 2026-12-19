@@ -113,7 +113,9 @@ class UrlBuilderWiringTests(unittest.TestCase):
         # 这条断言防的是「为了统一而顺手给所有分类都套上开关」。
         source = (PACKAGE / 'gallery.py').read_text(encoding='utf-8')
         tree = ast.parse(source)
-        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_pgr_gallery_api_url')
+        function = next(
+            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_pgr_gallery_api_url'
+        )
         self.assertNotIn('_apply_no_r18', ast.unparse(function))
 
 

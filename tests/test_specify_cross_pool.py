@@ -70,7 +70,9 @@ class SpecifyCrossPoolResolveTests(unittest.IsolatedAsyncioTestCase):
             'DailyWifeSilverEnabled': True,
         }
         namespace: dict[str, object] = {
-            '_normalize_role_name': _extract_function(ROLES_PATH, '_normalize_role_name', {}),
+            '_normalize_role_name': _extract_function(
+                ROLES_PATH, '_normalize_role_name', {'resolve_role_alias': lambda name: name}
+            ),
             '_cfg_bool': lambda key, default=False: self.enabled.get(key, default),
             '_load_candidates': self._load,
         }
@@ -315,7 +317,9 @@ class SpecifyPoolMatchingTests(unittest.IsolatedAsyncioTestCase):
             '_add_points': AsyncMock(),
             '_daily_reward_text': AsyncMock(return_value=''),
             '_cfg_bool': lambda key, default=False: False,
-            '_normalize_role_name': _extract_function(ROLES_PATH, '_normalize_role_name', {}),
+            '_normalize_role_name': _extract_function(
+                ROLES_PATH, '_normalize_role_name', {'resolve_role_alias': lambda name: name}
+            ),
             '_load_candidates': AsyncMock(return_value=((role,), None)),
             '_get_other_daily_wife_name': AsyncMock(return_value=None),
             '_load_daily_context': AsyncMock(return_value={'silver_wives': {}, 'safe_wives': {}}),

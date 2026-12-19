@@ -37,6 +37,7 @@ from .constants import (
     _cfg_bool,
 )
 from .file_cache import prefer_cached_urls, read_file_bytes_cached
+from .role_alias import resolve_role_alias
 from .custom_targets import CUSTOM_ROLE_TARGET_KEYS, custom_role_target
 from .folder_gallery import scan_named_role_directories
 from .role_map_store import loads_role_map
@@ -457,8 +458,11 @@ def _load_pgr_local_candidates() -> tuple[RoleCandidate, ...]:
 
 
 def _normalize_role_name(name: str) -> str:
-    # 不同来源对间隔号的写法不一致，统一为「·」后再比较，避免同一角色被判为不同名字
-    return name.replace('・', '·').replace('•', '·').strip()
+    # 不同来源对间隔号的写法不一致，统一为「·」后再比较，避免同一角色被判为不同名字。
+    # 随后把玩家设置的别名解析为正式角色名：所有按名匹配的入口都经这里归一，
+    # 别名因此对指定老婆、分配老婆、自定义角色等指令一并生效。
+    normalized = name.replace('・', '·').replace('•', '·').strip()
+    return resolve_role_alias(normalized)
 
 
 _MALE_ROLE_NAMES_NORM = {_normalize_role_name(n) for n in EXCLUDED_ROLE_NAMES}
