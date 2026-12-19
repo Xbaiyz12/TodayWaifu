@@ -521,3 +521,71 @@ def _filter_by_mode(
         for role in candidates
         if any(role_id in allowed_ids for role_id in role.role_ids) or _normalize_role_name(role.name) in allowed_names
     )
+
+
+# 「上传老婆/老公图片 角色名」自动定位游戏池的固定顺序。调用方会把本群默认游戏
+# 排到最前，其余按下表补齐，保证同名角色出现在多个池时结果稳定而非依赖字典顺序。
+_WIFE_UPLOAD_MODE_ORDER: tuple[str, ...] = ('wife', 'nte', 'pgr', 'endfield', 'silver')
+_HUSBAND_UPLOAD_MODE_ORDER: tuple[str, ...] = (
+    'husband',
+    'nte_husband',
+    'pgr_husband',
+    'endfield_husband',
+    'silver_husband',
+)
+# 只有这些模式拥有内置/官方角色对照表；终末地、白银之城与各老公池的角色名来自
+# 自定义对照表，战双则按图库目录名识别。
+_OFFICIAL_UPLOAD_MODE_KEYS = frozenset(('wife', 'husband', 'nte'))
+
+
+def _upload_mode_order(family: str) -> tuple[str, ...]:
+    return _HUSBAND_UPLOAD_MODE_ORDER if family == 'husband' else _WIFE_UPLOAD_MODE_ORDER
+
+
+def _pgr_upload_role_match(needle: str) -> str:
+    """在战双图库一级目录中按归一化名称找角色目录，返回真实目录名（找不到为空串）。"""
+    root = _pgr_wife_root()
+    if not root.is_dir():
+        return ''
+    for path in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
+        if not path.is_dir() or path.name.startswith('.'):
+            continue
+        if _normalize_role_name(path.name).casefold() == needle:
+            return path.name
+    return ''
+
+
+def _has_custom_upload_role(mode: str, needle: str) -> bool:
+    if mode == 'pgr':
+        return bool(_pgr_upload_role_match(needle))
+    return any(_normalize_role_name(name).casefold() == needle for name in _load_custom_upload_role_map(mode).values())
+
+
+def _has_official_upload_role(mode: str, needle: str) -> bool:
+    if mode not in _OFFICIAL_UPLOAD_MODE_KEYS:
+        return False
+    return any(_normalize_role_name(name).casefold() == needle for name in _load_mode_role_map(mode).values())
+
+
+def resolve_upload_role_mode(role_name: str, family: str = 'wife', default_mode: str = '') -> str:
+    """只为角色名上传确定目标游戏池，调用方无需在命令里写游戏名。
+
+    ``family`` 为 ``'wife'`` 或 ``'husband'``。先查自定义对照表与战双图库目录
+    （用户已显式建在某个游戏的角色），再查官方对照表；同一层内本群默认游戏优先，
+    其余按固定顺序补齐。任何来源都查不到时落到默认游戏池，由后续上传流程按原规则
+    自动建角色（战双仍需先手动建目录）。
+    """
+    order = list(_upload_mode_order(family))
+    if default_mode in order:
+        order.remove(default_mode)
+        order.insert(0, default_mode)
+    needle = _normalize_role_name(role_name).casefold()
+    if not needle:
+        return order[0]
+    for mode in order:
+        if _has_custom_upload_role(mode, needle):
+            return mode
+    for mode in order:
+        if _has_official_upload_role(mode, needle):
+            return mode
+    return order[0]

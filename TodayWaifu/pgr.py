@@ -83,9 +83,10 @@ def _save_pgr_image(role_dir: Path, source: str, index: int) -> Path | None:
     return path
 
 
-async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
+async def _send_upload_pgr_wife_images(bot: Bot, ev: Event, role_name: str | None = None) -> None:
     # 剥掉常见引号：用户习惯把角色名连同引号一起复制，未剥离会导致精确匹配失败
-    role_name = str(ev.text or '').strip().strip('"“”‘’')
+    raw_name = ev.text if role_name is None else role_name
+    role_name = str(raw_name or '').strip().strip('"“”‘’')
     if not role_name:
         return await _safe_send(
             bot,
@@ -93,8 +94,14 @@ async def _send_upload_pgr_wife_images(bot: Bot, ev: Event) -> None:
         )
 
     # 只接受已存在的角色目录，不自动新建：目录名即角色名，凭空创建会把拼写错误固化成新角色，
-    # 而图库目录由主人统一维护
+    # 而图库目录由主人统一维护。
+    # 先按原样查找，找不到再用归一化名（别名、间隔号/大小写差异）兜一次，
+    # 否则角色别名在「上传」这条按名匹配入口上不生效。
     role_dir = find_named_role_directory(_pgr_wife_root(), role_name)
+    if role_dir is None:
+        canonical_name = _normalize_role_name(role_name)
+        if canonical_name != role_name:
+            role_dir = find_named_role_directory(_pgr_wife_root(), canonical_name)
     if role_dir is None:
         return await _safe_send(
             bot,

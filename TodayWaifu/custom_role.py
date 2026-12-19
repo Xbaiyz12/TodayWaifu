@@ -16,6 +16,7 @@ import shutil
 import threading
 
 from .paths import _custom_upload_role_map_path, _custom_upload_role_pile_root
+from .roles import resolve_upload_role_mode
 from .review import _submit_to_review, move_staged_images
 from .shared import (
     LOG_PREFIX,
@@ -484,9 +485,56 @@ async def _send_create_custom_wife_role(bot: Bot, ev: Event, target: str = 'wife
         await _safe_send(bot, f'自定义{mode.title}已存在\n角色ID：{role_id}')
 
 
-async def _send_upload_custom_wife_images(bot: Bot, ev: Event, target: str = 'wife') -> list[str] | None:
-    mode = custom_role_target(target)
+def _auto_upload_default_mode(ev: Event, family: str) -> str:
+    """自动上传找不到角色时落到的默认游戏池：与「今日老婆/老公」共用本群默认设置。
+
+    延迟导入 daily：本模块由包入口在 daily 之后加载，但测试会按文件路径单独抽取函数，
+    顶层互相导入会把这些轻量用例卷进完整依赖链。
+    """
+    from .daily import _default_wife_mode
+    from .kind_metadata import husband_kind_for_wife_mode
+
+    mode = _default_wife_mode(getattr(ev, 'group_id', None))
+    if family == 'husband':
+        return husband_kind_for_wife_mode(mode)
+    return mode
+
+
+async def _send_auto_upload_images(bot: Bot, ev: Event, family: str = 'wife') -> None:
+    """不带游戏名的上传（`上传老婆图片 角色名` / `上传老公图片 角色名`）。
+
+    角色名先在已建角色与官方对照表里定位所属游戏（本群默认游戏优先），再交给对应
+    游戏的上传流程；找不到时落到默认游戏池按原规则自动建角色。显式的
+    `上传白银之城老婆图片 角色名` 等写法继续用于同名角色并存的场景或强制指定。
+    """
+    usage_word = '上传老公图片' if family == 'husband' else '上传老婆图片'
     role_name = _clean_upload_role_name(ev.text, strip_wife_suffix=True)
+    if not role_name:
+        return await _safe_send(bot, f'请输入角色名，例如：{usage_word} 达妮娅，并附带图片。')
+    if not _upload_image_refs(ev):
+        return await _safe_send(bot, f'请同时发送图片和命令，例如：{usage_word} {role_name}')
+
+    default_mode = _auto_upload_default_mode(ev, family)
+    target = await run_blocking(resolve_upload_role_mode, role_name, family, default_mode)
+    if target == 'pgr':
+        from .pgr import _send_upload_pgr_wife_images
+
+        await _send_upload_pgr_wife_images(bot, ev, _normalize_role_name(role_name))
+        return
+    await _send_upload_custom_wife_images(bot, ev, target, role_name)
+
+
+async def _send_upload_custom_wife_images(
+    bot: Bot,
+    ev: Event,
+    target: str = 'wife',
+    role_name: str | None = None,
+) -> list[str] | None:
+    mode = custom_role_target(target)
+    raw_name = ev.text if role_name is None else role_name
+    # 归一化放在入口：别名解析与间隔号/空白统一，使用户以别名上传时复用正式角色或
+    # 以正式名新建角色，而不是凭一个别名再分裂出第二个同名角色。
+    role_name = _normalize_role_name(_clean_upload_role_name(raw_name, strip_wife_suffix=True))
     if not role_name:
         return await _safe_send(bot, f'请输入角色名，例如：上传{mode.title}图片 达妮娅，并附带图片。')
 
@@ -789,6 +837,13 @@ def _register_custom_role_commands(target: CustomRoleTarget) -> None:
         await _send_create_custom_wife_role(bot, ev, key)
 
     async def upload(bot: Bot, ev: Event) -> None:
+        # 鸣潮的历史无前缀词（上传老婆图片/上传老公图片）改为自动定位游戏：
+        # 与「今日老婆 角色名」一样只写角色名；显式带游戏名的词仍按该游戏处理。
+        if key in ('wife', 'husband') and str(getattr(ev, 'command', '') or '').strip() in target.legacy_commands.get(
+            'upload', ()
+        ):
+            await _send_auto_upload_images(bot, ev, 'husband' if key == 'husband' else 'wife')
+            return
         await _send_upload_custom_wife_images(bot, ev, key)
 
     async def image_list(bot: Bot, ev: Event) -> None:
