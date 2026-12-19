@@ -453,11 +453,9 @@ def _daily_bucket_name(kind: str) -> str:
 # 终末地与白银之城同样属于老婆池，否则用户能同时持有四个老婆，与「不要贪心」的提示自相矛盾。
 DAILY_WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
 
-# 参与「一天一个老婆」互斥判定的池集合，比 DAILY_WIFE_KINDS 多一个 normal。
-# 两者刻意分开：normal（普通/动漫老婆）同样是用户眼中的「今日老婆」，不参与互斥就会
-# 出现「抽了普通老婆还能再抽鸣潮老婆」的一天两个；但列表与批量遍历仍按 DAILY_WIFE_KINDS
-# 走，避免「老婆列表」把动漫老婆混进来重复展示（它有自己的「普通老婆列表」）。
-DAILY_MUTEX_WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver', 'normal')
+# 参与「一天一个老婆」互斥判定的池集合：与 DAILY_WIFE_KINDS 保持一致，
+# 独立成常量是为了让互斥判定与列表遍历的口径可以分开调整。
+DAILY_MUTEX_WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
 
 
 # 带角色名、参与每日好感度发放与离婚惩罚的条目。萝莉/正太没有角色名，不在此列。
@@ -496,5 +494,4 @@ ALL_DAILY_RECORD_KINDS = (
     'silver_husband',
     'loli',
     'shota',
-    'normal',
 )

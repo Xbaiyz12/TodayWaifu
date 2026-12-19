@@ -131,14 +131,6 @@
         "need_admin": false
       },
       {
-        "name": "今日普通老婆",
-        "desc": "抽取今日普通老婆（跨作品动漫角色；具备指定老婆服务权限时可指定角色名或作品名）",
-        "eg": "今日普通老婆",
-        "need_ck": false,
-        "need_sk": false,
-        "need_admin": false
-      },
-      {
         "name": "老婆列表",
         "desc": "查看本群今日老婆汇总",
         "eg": "老婆列表",
@@ -150,14 +142,6 @@
         "name": "老公列表",
         "desc": "查看今日老公汇总；按游戏分开：老公列表 / 异环老公列表 / 战双老公列表 / 终末地老公列表 / 白银之城老公列表；不带游戏名时跟随本群默认游戏",
         "eg": "异环老公列表",
-        "need_ck": false,
-        "need_sk": false,
-        "need_admin": false
-      },
-      {
-        "name": "普通老婆列表",
-        "desc": "查看本群今日普通老婆汇总",
-        "eg": "普通老婆列表",
         "need_ck": false,
         "need_sk": false,
         "need_admin": false

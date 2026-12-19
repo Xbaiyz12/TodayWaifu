@@ -22,7 +22,7 @@ REWARD_PATH = ROOT / 'TodayWaifu' / 'daily_reward.py'
 
 WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
 HUSBAND_KINDS = ('husband', 'nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband')
-MUTEX_WIFE_KINDS = (*WIFE_KINDS, 'normal')
+MUTEX_WIFE_KINDS = WIFE_KINDS
 
 REWARD_BUCKET = 'daily_rewards'
 REWARD_SCOPE = '__reward__'
@@ -136,8 +136,8 @@ class DailyRewardScopeTests(unittest.IsolatedAsyncioTestCase):
         namespace = self._namespace(store, add_points)
 
         await self._grant(namespace, '200', 'wife')
-        # 组内换游戏（含普通老婆）不能再领一次
-        for kind in ('endfield', 'normal', 'silver'):
+        # 组内换游戏不能再领一次
+        for kind in ('endfield', 'silver'):
             self.assertEqual(await self._grant(namespace, '200', kind), (0, 0), kind)
         add_points.assert_awaited_once()
 

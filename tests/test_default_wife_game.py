@@ -106,7 +106,7 @@ class DefaultWifeGameMappingTests(unittest.TestCase):
             self.assertEqual(self.to_label(mode), label)
 
     def test_option_list_covers_every_supported_game(self) -> None:
-        # 只列真正有抽取入口的游戏；老公/萝莉/正太/普通老婆各有命令，进这张表只会让「今日老婆」错抽
+        # 只列真正有抽取入口的游戏；老公/萝莉/正太各有命令，进这张表只会让「今日老婆」错抽
         self.assertEqual(tuple(self.modes), ('鸣潮', '异环', '战双', '终末地', '白银之城'))
 
 

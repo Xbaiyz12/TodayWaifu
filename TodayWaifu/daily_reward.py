@@ -41,8 +41,8 @@ _FAVOR_KINDS = DAILY_FAVOR_KINDS
 def _reward_group(kind: str) -> str:
     """把池子归并成发奖组：老婆组与老公组各自每天一次，萝莉/正太仍是各自一次。
 
-    老婆组用互斥集而非列表用的 `DAILY_WIFE_KINDS`：普通（动漫）老婆同样参与「一天一个
-    老婆」的互斥，奖励也应一并归入同一组，否则抽了普通老婆还能再领一份老婆组奖励。
+    老婆组用互斥集 `DAILY_MUTEX_WIFE_KINDS` 归并奖励：只要抽到的是「今日老婆」池，
+    无论来自哪个游戏都算同一份每日奖励，不能因为跨池就多领一份。
     """
     if kind in DAILY_HUSBAND_KINDS:
         return 'husband_group'

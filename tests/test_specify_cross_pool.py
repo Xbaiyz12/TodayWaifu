@@ -68,7 +68,6 @@ class SpecifyCrossPoolResolveTests(unittest.IsolatedAsyncioTestCase):
             'DailyWifePgrEnabled': True,
             'DailyWifeEndfieldEnabled': True,
             'DailyWifeSilverEnabled': True,
-            'DailyWifeNormalEnabled': False,
         }
         namespace: dict[str, object] = {
             '_normalize_role_name': _extract_function(ROLES_PATH, '_normalize_role_name', {}),

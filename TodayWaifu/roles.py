@@ -350,7 +350,7 @@ def _scan_local_candidates(
 
     pile_root = _resolve_role_pile_root()
     default_pile_root = _resolve_default_role_pile_root()
-    # 只有登记过的目标才有独立图堆：普通老婆（normal）等模式若沿用默认值，会读到鸣潮的
+    # 只有登记过的目标才有独立图堆：未登记的模式若沿用默认值，会读到鸣潮的
     # 自定义图堆，进而用偶然相同的角色 ID 取到别人的图
     upload_pile_root = _custom_upload_role_pile_root(role_mode) if _is_custom_role_target(role_mode) else None
     if pile_root is None and default_pile_root is None and (upload_pile_root is None or not upload_pile_root.is_dir()):
@@ -502,14 +502,10 @@ def _filter_by_mode(
     mode: str,
 ) -> tuple['RoleCandidate', ...]:
     role_mode = _role_mode(mode)
-    if role_mode == 'normal':
-        return candidates
     # 战双的候选由专属加载器直接从战双图库取，本身已经限定在该作品内；它没有
     # ID 对照表，再按对照表过滤只会得到空集——「分配战双老婆」因此长期提示
-    # 「未找到角色」。这里与 normal 同样直接放行。
+    # 「未找到角色」，故直接放行。
     if role_mode == 'pgr':
-        return candidates
-    if role_mode == 'wife' and _cfg_bool('DailyWifeNormalEnabled', False):
         return candidates
     # 兼容整体开关：同时按 ID 与规范化角色名匹配，以便本地图片目录名与对照表键不一致时仍能筛选
     role_map = _load_mode_role_map(mode)

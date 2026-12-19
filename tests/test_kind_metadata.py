@@ -1,9 +1,7 @@
 # 每日对象类型元数据表的契约：桶名、配置键与默认文案必须单一真值源且彼此自洽。
 #
 # 抽卡、抢、送与配置引用守卫四条流程共用同一张类型表。这些字段原先散落在各流程代码中，
-# 任一处漏改即产生两类静默故障：配置项写了却不生效（键名拼写或归属不一致），以及默认文案
-# 与键对不上。d7461ab 还发现 `normal` 引用了 config_default 中不存在的键，每次取值都退化到
-# 兜底分支并输出告警；因此这里逐字段锁定桶名与配置键的归属。
+# 任一处漏改即产生两类静默故障：配置项写了却不生效（键名拼写或归属不一致），以及默认文案与键不匹配。
 #
 # 未知类型回退到 wife 的行文见 `test_unknown_kind_keeps_legacy_wife_fallback`：该回退是历史
 # 兼容路径，一旦改为抛错，仍携带未登记类型的旧数据在升级后会直接读取失败。
@@ -49,7 +47,6 @@ class DailyKindMetadataTests(unittest.TestCase):
                 'pgr',
                 'endfield',
                 'silver',
-                'normal',
             },
         )
         self.assertEqual(kinds.daily_kind_metadata('wife').bucket, 'wives')
@@ -74,9 +71,6 @@ class DailyKindMetadataTests(unittest.TestCase):
         for kind in ('endfield', 'silver'):
             self.assertEqual(kinds.daily_kind_metadata(kind).rob_enabled_key, '')
             self.assertEqual(kinds.daily_kind_metadata(kind).gift_enabled_key, '')
-        self.assertEqual(kinds.daily_kind_metadata('normal').bucket, 'normal_wives')
-        self.assertEqual(kinds.daily_kind_metadata('normal').role_mode, 'normal')
-        self.assertEqual(kinds.daily_kind_metadata('normal').text_template_key, 'DailyWifeNormalTextTemplate')
         # 五个老公池共用一份抢/送文案配置，默认文案因此用 {title} 占位而不是写死游戏名：
         # 写死的话，用户清空配置后所有池都会显示「鸣潮老公」，与他实际抢到的池子不符。
         self.assertEqual(

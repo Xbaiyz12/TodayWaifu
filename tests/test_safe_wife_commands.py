@@ -166,7 +166,7 @@ class RerollSafeWifeTests(unittest.IsolatedAsyncioTestCase):
         mocks['save'].assert_not_awaited()
         self.assertIn('还没有老婆', mocks['safe_send'].await_args.args[1])
 
-    async def test_normal_wife_only_deletes_its_own_bucket(self) -> None:
+    async def test_reroll_only_deletes_its_own_bucket(self) -> None:
         context: dict[str, dict[str, object]] = {'wives': {USER: {'name': '安可'}}, 'safe_wives': {}}
         namespace, mocks = self._build([context, context])
 

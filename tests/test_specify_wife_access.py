@@ -83,7 +83,6 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
             'daily_husband_sv',
             'daily_nte_wife_sv',
             'pgr_wife_sv',
-            'daily_normal_wife_sv',
         ):
             with self.subTest(sv=open_sv):
                 self.assertEqual(svs[open_sv].pm, 6)
@@ -155,7 +154,7 @@ class PrivilegedSvAccessTests(unittest.IsolatedAsyncioTestCase):
             '_daily_kind_metadata': lambda key: SimpleNamespace(title='老婆', bucket='wives'),
             '_daily_bucket_name': lambda mode: 'wives',
             # 分配现在会在锁内清掉同组其它池与补偿桶，需要分组函数与上下文读取
-            '_daily_pool_group': lambda kind: ('wife', 'nte', 'pgr', 'endfield', 'silver', 'normal'),
+            '_daily_pool_group': lambda kind: ('wife', 'nte', 'pgr', 'endfield', 'silver'),
             '_load_daily_context': AsyncMock(return_value={'wives': {}}),
             '_has_active_wife': lambda raw: isinstance(raw, dict) and bool(raw.get('name')),
             '_load_candidates': AsyncMock(return_value=((role,), None)),

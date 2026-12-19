@@ -39,7 +39,7 @@ def _load_kind_metadata():
 _META = _load_kind_metadata()
 HUSBAND_KINDS = tuple(_META.DAILY_HUSBAND_KINDS)
 WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
-ALL_KINDS = (*WIFE_KINDS, *HUSBAND_KINDS, 'loli', 'shota', 'normal')
+ALL_KINDS = (*WIFE_KINDS, *HUSBAND_KINDS, 'loli', 'shota')
 BUCKETS = {kind: _META.daily_kind_metadata(kind).bucket for kind in ALL_KINDS}
 TITLES = {kind: _META.daily_kind_metadata(kind).title for kind in ALL_KINDS}
 POOL_GROUPS = {

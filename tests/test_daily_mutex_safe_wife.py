@@ -26,8 +26,8 @@ DAILY_PATH = ROOT / 'TodayWaifu' / 'daily.py'
 STORE_PATH = ROOT / 'TodayWaifu' / 'daily_store.py'
 
 USER = '30002'
-# 互斥组取自 constants.DAILY_MUTEX_WIFE_KINDS 的形状：含 normal，但不含老公池
-WIFE_GROUP = ('wife', 'nte', 'pgr', 'endfield', 'silver', 'normal')
+# 互斥组取自 constants.DAILY_MUTEX_WIFE_KINDS 的形状：不含老公池
+WIFE_GROUP = ('wife', 'nte', 'pgr', 'endfield', 'silver')
 HUSBAND_GROUP = ('husband', 'nte_husband', 'pgr_husband', 'endfield_husband', 'silver_husband')
 GROUPS = {**{kind: WIFE_GROUP for kind in WIFE_GROUP}, **{kind: HUSBAND_GROUP for kind in HUSBAND_GROUP}}
 BUCKETS = {
@@ -36,7 +36,6 @@ BUCKETS = {
     'pgr': 'pgr_wives',
     'endfield': 'endfield_wives',
     'silver': 'silver_wives',
-    'normal': 'normal_wives',
     'husband': 'husbands',
     'nte_husband': 'nte_husbands',
     'pgr_husband': 'pgr_husbands',

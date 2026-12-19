@@ -53,7 +53,6 @@ from .constants import (
     MAX_GALLERY_RESPONSE_BYTES,
     GALLERY_HTTP_TIMEOUT_SECONDS,
     _cfg,
-    _cfg_bool,
     _apply_no_r18,
     _image_source,
 )
@@ -646,14 +645,6 @@ async def _load_candidates(mode: str = 'wife') -> tuple[tuple[RoleCandidate, ...
     if role_mode in _CUSTOM_ONLY_ROLE_MODES:
         # 没有官方图源的条目：候选池完全来自用户上传，空池时给出上传引导
         return await run_blocking(_load_custom_only_candidates, role_mode)
-    if role_mode == 'normal':
-        from .normal_wife import _load_normal_wife_candidates
-
-        return await _load_normal_wife_candidates()
-    if role_mode == 'wife' and _cfg_bool('DailyWifeNormalEnabled', False):
-        from .normal_wife import _load_normal_wife_candidates
-
-        return await _load_normal_wife_candidates()
     if role_mode == 'nte':
         candidates, error = await _load_nte_candidates()
         if error or not candidates:

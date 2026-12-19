@@ -119,9 +119,9 @@ class SiblingGroupTests(unittest.TestCase):
 
     def test_wife_kinds_group_with_wife_kinds(self) -> None:
         siblings = self.ns['_sibling_divorce_kinds']('endfield')
-        # 用互斥集：普通老婆也占「一天一个老婆」的名额，提示必须覆盖到它
+        # 用互斥集：同组的老婆池都应出现在离婚提示里
         self.assertEqual(siblings, self.ns['DAILY_MUTEX_WIFE_KINDS'])
-        self.assertIn('normal', siblings)
+        self.assertIn('pgr', siblings)
         self.assertNotIn('endfield_husband', siblings)
 
     def test_types_outside_both_groups_have_no_siblings(self) -> None:
