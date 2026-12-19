@@ -1,7 +1,7 @@
 # TodayWaifu
 
 <p align="center">
-  <a href="https://github.com/MimoKit/TodayWaifu"><img src="./ICON.png" width="160" alt="TodayWaifu ICON"></a>
+  <a href="https://github.com/Xbaiyz12/TodayWaifu"><img src="./ICON.png" width="160" alt="TodayWaifu ICON"></a>
 </p>
 
 <h1 align="center">TodayWaifu</h1>
@@ -13,7 +13,7 @@
   <a href="https://github.com/Genshin-bots/gsuid_core">早柚核心</a> &nbsp;·&nbsp;
   <a href="https://blog.xlinxc.cn/posts/botplugin/todaywaifu-plugin-intro">详细文档</a> &nbsp;·&nbsp;
   <a href="https://qm.qq.com/q/uzIKKiRsQ2">交流Q群</a> &nbsp;·&nbsp;
-  <a href="https://github.com/MimoKit/TodayWaifu/issues">问题反馈</a>
+  <a href="https://github.com/Xbaiyz12/TodayWaifu/issues">问题反馈</a>
 </div>
 
 <div align="center">
@@ -31,7 +31,7 @@
 > 本插件是 [早柚核心 (gsuid_core)](https://github.com/Genshin-bots/gsuid_core) 的扩展插件，须先完成 GsCore 框架部署方可使用。首次安装后需重启 GsCore 才能完全生效
 
 > [!NOTE]
-> 插件仍在持续迭代。使用中如遇问题或有改进建议，欢迎提交 [Issue](https://github.com/MimoKit/TodayWaifu/issues)，或加入交流群 **1041664919** 讨论。
+> 插件仍在持续迭代。使用中如遇问题或有改进建议，欢迎提交 [Issue](https://github.com/Xbaiyz12/TodayWaifu/issues)，或加入交流群 **1041664919** 讨论。
 
 <br/>
 
@@ -42,7 +42,7 @@
 
 ```bash
 cd gsuid_core/gsuid_core/plugins
-git clone https://github.com/MimoKit/TodayWaifu
+git clone https://github.com/Xbaiyz12/TodayWaifu
 ```
 
 也可以向机器人发送：
@@ -103,7 +103,7 @@ core安装插件TodayWaifu
 </table>
 <!-- contributors:end -->
 
-[查看 GitHub Contributors 页面](https://github.com/MimoKit/TodayWaifu/graphs/contributors)
+[查看 GitHub Contributors 页面](https://github.com/Xbaiyz12/TodayWaifu/graphs/contributors)
 
 <br/>
 
@@ -151,11 +151,11 @@ role_quotes.json
 
 ## Star History
 
-<a href="https://www.star-history.com/?repos=MimoKit%2FTodayWaifu&type=date&legend=top-left">
+<a href="https://www.star-history.com/?repos=Xbaiyz12%2FTodayWaifu&type=date&legend=top-left">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=MimoKit/TodayWaifu&type=date&theme=dark&legend=top-left&sealed_token=iGSy87OqFTUvED8ayYLjTFrw_W7IlBP5_jY6Q_ua8FnsJDLS0SoSUjqMvyUKaRF42CC16rhG0iVTRvAzrovXVw-AHeca_zndYF3RwQfVhE2KWan11v5JC8XjvW3z3hkkpqPEmH0CxEBpKjsWtwBTMlL_Xi16v4ig4KgoEph17U9LAGBNMDGUbsyMoz8M" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=MimoKit/TodayWaifu&type=date&legend=top-left&sealed_token=iGSy87OqFTUvED8ayYLjTFrw_W7IlBP5_jY6Q_ua8FnsJDLS0SoSUjqMvyUKaRF42CC16rhG0iVTRvAzrovXVw-AHeca_zndYF3RwQfVhE2KWan11v5JC8XjvW3z3hkkpqPEmH0CxEBpKjsWtwBTMlL_Xi16v4ig4KgoEph17U9LAGBNMDGUbsyMoz8M" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=MimoKit/TodayWaifu&type=date&legend=top-left&sealed_token=iGSy87OqFTUvED8ayYLjTFrw_W7IlBP5_jY6Q_ua8FnsJDLS0SoSUjqMvyUKaRF42CC16rhG0iVTRvAzrovXVw-AHeca_zndYF3RwQfVhE2KWan11v5JC8XjvW3z3hkkpqPEmH0CxEBpKjsWtwBTMlL_Xi16v4ig4KgoEph17U9LAGBNMDGUbsyMoz8M" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Xbaiyz12/TodayWaifu&type=date&theme=dark&legend=top-left&sealed_token=iGSy87OqFTUvED8ayYLjTFrw_W7IlBP5_jY6Q_ua8FnsJDLS0SoSUjqMvyUKaRF42CC16rhG0iVTRvAzrovXVw-AHeca_zndYF3RwQfVhE2KWan11v5JC8XjvW3z3hkkpqPEmH0CxEBpKjsWtwBTMlL_Xi16v4ig4KgoEph17U9LAGBNMDGUbsyMoz8M" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Xbaiyz12/TodayWaifu&type=date&legend=top-left&sealed_token=iGSy87OqFTUvED8ayYLjTFrw_W7IlBP5_jY6Q_ua8FnsJDLS0SoSUjqMvyUKaRF42CC16rhG0iVTRvAzrovXVw-AHeca_zndYF3RwQfVhE2KWan11v5JC8XjvW3z3hkkpqPEmH0CxEBpKjsWtwBTMlL_Xi16v4ig4KgoEph17U9LAGBNMDGUbsyMoz8M" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Xbaiyz12/TodayWaifu&type=date&legend=top-left&sealed_token=iGSy87OqFTUvED8ayYLjTFrw_W7IlBP5_jY6Q_ua8FnsJDLS0SoSUjqMvyUKaRF42CC16rhG0iVTRvAzrovXVw-AHeca_zndYF3RwQfVhE2KWan11v5JC8XjvW3z3hkkpqPEmH0CxEBpKjsWtwBTMlL_Xi16v4ig4KgoEph17U9LAGBNMDGUbsyMoz8M" />
  </picture>
 </a>
 
@@ -180,7 +180,7 @@ role_quotes.json
 
 上述台词、文案、角色名称及相关内容的**著作权、版权及其他一切权利，均归其原作品版权方、开发商、发行商及原作者所有**。本插件仅在非商业性的娱乐互动场景中引用这些内容，**不以任何形式主张对上述素材的版权**，亦不代表与原版权方存在任何关联、合作或授权关系。
 
-若相关版权方认为本插件的内容引用侵犯了您的合法权益，请通过 [Issue](https://github.com/MimoKit/TodayWaifu/issues) 或交流群 **1041664919** 联系我们，我们将在核实后第一时间删除或调整相关内容。
+若相关版权方认为本插件的内容引用侵犯了您的合法权益，请通过 [Issue](https://github.com/Xbaiyz12/TodayWaifu/issues) 或交流群 **1041664919** 联系我们，我们将在核实后第一时间删除或调整相关内容。
 
 ## 丨版权©️
 
