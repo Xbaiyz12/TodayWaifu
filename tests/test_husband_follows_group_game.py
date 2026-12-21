@@ -148,6 +148,9 @@ class HusbandTargetForEventTests(unittest.TestCase):
             return self.mode
 
         namespace['_default_wife_mode'] = _default_wife_mode
+        namespace['_explicit_husband_target'] = _extract_function(
+            DAILY_PATH, '_explicit_husband_target', namespace
+        )
         self.resolve = _extract_function(DAILY_PATH, 'husband_target_for_event', namespace)
 
     def test_bare_words_follow_the_group_game(self) -> None:
@@ -255,6 +258,7 @@ class EndToEndResolutionTests(unittest.TestCase):
         namespace['_assign_target_from_command'] = _extract_function(
             DAILY_PATH, '_assign_target_from_command', _assign_namespace()
         )
+        self.explicit = _extract_function(DAILY_PATH, '_explicit_husband_target', namespace)
         self.resolve = _extract_function(DAILY_PATH, 'husband_target_for_event', namespace)
 
     def test_group_setting_reaches_the_matching_pool(self) -> None:

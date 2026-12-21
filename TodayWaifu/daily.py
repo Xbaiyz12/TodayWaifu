@@ -90,6 +90,7 @@ from .shared import (
     _get_event_target_user_id,
     _send_plain_member_avatar,
     _fetch_member_avatar_bytes,
+    _find_held_daily_kind,
     _get_other_daily_wife_name,
     husband_kind_for_wife_mode,
     _send_marry_member_result_image,
@@ -1170,6 +1171,18 @@ async def _resolve_specify_wife_mode(specified_name: str, default_mode: str) -> 
     return default_mode, f'未找到名为“{specified_name}”的老婆角色。'
 
 
+async def _held_daily_pool(ev: Event, mode: str) -> str:
+    """返回用户在当前性别组内实际持有的池；没有有效记录时原样返回 ``mode``。
+
+    裸词「今日老婆」在用户已通过指定拿到别的游戏老婆后再触发时，如果仍按默认游戏
+    去抽，会被跨池互斥拦成「你今天已经有X了，不要贪心！」；用户只是再看一眼今天的
+    老婆，直接用持有池的展示流程发图即可。补偿老婆记在 safe_wives，`_find_held_daily_kind`
+    会把它归回鸣潮老婆池，同样能正确展示。
+    """
+    context = await _load_daily_context(ev)
+    return _find_held_daily_kind(context, _user_key(ev), mode)
+
+
 async def _send_default_daily_wife(bot: Bot, ev: Event, specified_name: str = '') -> list[str] | None:
     """不带游戏名的「今日老婆」：按本群（或全局）默认游戏分发到对应作品的抽取实现。
 
@@ -1184,6 +1197,10 @@ async def _send_default_daily_wife(bot: Bot, ev: Event, specified_name: str = ''
         mode, error = await _resolve_specify_wife_mode(specified_name, mode)
         if error:
             return await _safe_send(bot, error)
+    else:
+        # 裸词「今日老婆」：已经持有当日老婆时沿用它所在游戏的池子重复展示，
+        # 不能拿默认池去撞互斥再回「不要贪心」。
+        mode = await _held_daily_pool(ev, mode)
     if mode == 'pgr':
         from .pgr import _send_daily_pgr_wife
 
@@ -1699,6 +1716,19 @@ def _assign_target_from_command(command: str, fallback: str = 'wife') -> str:
     return matched[1] if matched else fallback
 
 
+def _explicit_husband_target(ev: Event, command: str) -> str:
+    """从命令词与消息原文里解析显式写出的游戏名；裸词返回空串。"""
+    explicit = _assign_target_from_command(command, '')
+    if not explicit:
+        # AI 工具路由会把 ev.command 覆写成触发器注册时的首个关键词（「今日老公」），
+        # 用户原话里的「异环」只剩在 text / raw_text 里。不看这两处就会落到本群默认池，
+        # 把记录写进错误的分片——这是唯一会真正串池的路径。
+        explicit = _assign_target_from_command(
+            f'{getattr(ev, "text", "") or ""} {getattr(ev, "raw_text", "") or ""}', ''
+        )
+    return explicit
+
+
 def husband_target_for_event(ev: Event, command: str) -> str:
     """老公命令该用哪个池：命令里写明游戏名就以它为准，裸词跟随本群/全服默认游戏。
 
@@ -1711,15 +1741,7 @@ def husband_target_for_event(ev: Event, command: str) -> str:
     关掉时，设置界面已经提示「会回落到鸣潮」，那么「今日老公」也得回落到鸣潮老公，
     否则群主看到的提示与实际抽取不一致。
     """
-    explicit = _assign_target_from_command(command, '')
-    if not explicit:
-        # AI 工具路由会把 ev.command 覆写成触发器注册时的首个关键词（「今日老公」），
-        # 用户原话里的「异环」只剩在 text / raw_text 里。不看这两处就会落到本群默认池，
-        # 把记录写进错误的分片——这是唯一会真正串池的路径。
-        explicit = _assign_target_from_command(
-            f'{getattr(ev, "text", "") or ""} {getattr(ev, "raw_text", "") or ""}', ''
-        )
-    return explicit or husband_kind_for_wife_mode(_default_wife_mode(ev.group_id))
+    return _explicit_husband_target(ev, command) or husband_kind_for_wife_mode(_default_wife_mode(ev.group_id))
 
 
 @assign_wife_sv.on_prefix(
@@ -1846,7 +1868,13 @@ async def daily_husband_prefix(bot: Bot, ev: Event) -> None:
 async def daily_husband_full(bot: Bot, ev: Event) -> None:
     if not _husband_available():
         return
-    await _send_daily_wife(bot, ev, mode=husband_target_for_event(ev, getattr(ev, 'command', '')), specified_name='')
+    command = getattr(ev, 'command', '')
+    mode = husband_target_for_event(ev, command)
+    if not _explicit_husband_target(ev, command):
+        # 裸词「今日老公」：已经持有当日老公时复用他所在游戏的池子重复展示，
+        # 不能拿默认池去撞互斥再回「不要贪心」。
+        mode = await _held_daily_pool(ev, mode)
+    await _send_daily_wife(bot, ev, mode=mode, specified_name='')
 
 
 @husband_list_sv.on_fullmatch(

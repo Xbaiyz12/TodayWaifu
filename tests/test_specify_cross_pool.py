@@ -228,6 +228,10 @@ class SpecifyCrossPoolDispatchTests(unittest.IsolatedAsyncioTestCase):
         async def _resolve(*args):  # noqa: ANN002, ANN202
             raise AssertionError('没有指定角色名时不应做跨池解析')
 
+        async def _held(ev, mode):  # noqa: ANN001, ANN202
+            calls['held'] = mode
+            return mode
+
         async def _send_daily_wife(bot, ev, mode='wife', specified_name=''):  # noqa: ANN001, ANN202
             calls['dispatch'] = (mode, specified_name)
             return 'ok'
@@ -238,6 +242,7 @@ class SpecifyCrossPoolDispatchTests(unittest.IsolatedAsyncioTestCase):
         ns = {
             '_default_wife_mode': lambda group_id=None: 'endfield',
             '_resolve_specify_wife_mode': _resolve,
+            '_held_daily_pool': _held,
             '_send_daily_wife': _send_daily_wife,
             '_safe_send': _safe_send,
         }
@@ -248,6 +253,41 @@ class SpecifyCrossPoolDispatchTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, 'ok')
         self.assertEqual(calls['dispatch'], ('endfield', ''))
+        self.assertEqual(calls['held'], 'endfield')
+
+    async def test_blank_name_reuses_pool_holding_todays_wife(self) -> None:
+        """指定过别的游戏老婆后再发「今日老婆」，应回到持有池展示，而不是撞互斥回「不要贪心」。"""
+        calls: dict[str, object] = {}
+
+        async def _resolve(*args):  # noqa: ANN002, ANN202
+            raise AssertionError('没有指定角色名时不应做跨池解析')
+
+        async def _held(ev, mode):  # noqa: ANN001, ANN202
+            calls['held'] = mode
+            return 'silver'
+
+        async def _send_daily_wife(bot, ev, mode='wife', specified_name=''):  # noqa: ANN001, ANN202
+            calls['dispatch'] = (mode, specified_name)
+            return 'rendered'
+
+        async def _safe_send(bot, message):  # noqa: ANN001, ANN202
+            raise AssertionError('已持有今日老婆时不应发送「不要贪心」')
+
+        ns = {
+            '_default_wife_mode': lambda group_id=None: 'wife',
+            '_resolve_specify_wife_mode': _resolve,
+            '_held_daily_pool': _held,
+            '_send_daily_wife': _send_daily_wife,
+            '_safe_send': _safe_send,
+        }
+        handler = self._load_dispatch(ns)
+        ev = SimpleNamespace(group_id='100')
+
+        result = await handler(object(), ev)
+
+        self.assertEqual(result, 'rendered')
+        self.assertEqual(calls['held'], 'wife')
+        self.assertEqual(calls['dispatch'], ('silver', ''))
 
     async def test_pgr_resolution_routes_to_pgr_handler(self) -> None:
         pgr_calls: list[tuple[object, object, str]] = []

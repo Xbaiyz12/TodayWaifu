@@ -149,6 +149,33 @@ class GroupHeldKindTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self._held(context, 'wife'))
 
 
+class HeldDailyPoolTests(unittest.IsolatedAsyncioTestCase):
+    """裸词「今日老婆」在已持有别的游戏池时，要回到持有池重复展示而不是撞互斥。"""
+
+    async def _resolve(self, context: dict[str, dict[str, object]], mode: str) -> str:
+        ev = SimpleNamespace(user_id=USER, group_id='100', bot_id='onebot')
+        namespace = _store_namespace(context, ev)
+        _extract(STORE_PATH, ('_group_held_kind', '_find_held_daily_kind'), namespace)
+        _extract(DAILY_PATH, ('_held_daily_pool',), namespace)
+        return await namespace['_held_daily_pool'](ev, mode)
+
+    async def test_specified_wife_from_other_game_resolves_to_its_pool(self) -> None:
+        # 用户「今日老婆 法索」抽到了白银之城老婆，再发裸词「今日老婆」时应展示她
+        context = _context(silver_wives={USER: {'name': '法索'}})
+        self.assertEqual(await self._resolve(context, 'wife'), 'silver')
+
+    async def test_no_record_keeps_default_pool(self) -> None:
+        self.assertEqual(await self._resolve(_context(), 'endfield'), 'endfield')
+
+    async def test_safe_wife_resolves_to_wuwa_pool(self) -> None:
+        context = _context(safe_wives={USER: {'name': '今汐'}})
+        self.assertEqual(await self._resolve(context, 'silver'), 'wife')
+
+    async def test_specified_husband_from_other_game_resolves_to_its_pool(self) -> None:
+        context = _context(nte_husbands={USER: {'name': '忌炎'}})
+        self.assertEqual(await self._resolve(context, 'husband'), 'nte_husband')
+
+
 class OtherWifeNameTests(unittest.IsolatedAsyncioTestCase):
     """抽取入口的互斥提示：`_get_other_daily_wife_name` 决定要不要回「你今天已经有X了」。"""
 
