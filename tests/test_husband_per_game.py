@@ -188,12 +188,24 @@ class HusbandCommandWiringTests(unittest.TestCase):
             expected = f'今日{self.targets.custom_role_target(kind).title}'
             self.assertIn(expected, words, game)
             self.assertIn(game, expected)
+        # 白银之城简称「白银」也生成今日老公命令
+        self.assertIn('今日白银老公', words)
 
     def test_list_words_cover_every_game(self) -> None:
         words = self._husband_words('{title}列表', ('老公列表', '查看老公列表'))
         self.assertIn('老公列表', words)
         for kind in self.kinds.DAILY_HUSBAND_KINDS:
             self.assertIn(f'{self.targets.custom_role_target(kind).title}列表', words)
+        self.assertIn('白银老公列表', words)
+
+    def test_divorce_words_accept_silver_alias(self) -> None:
+        namespace = {
+            '_daily_item_title': lambda kind: self.kinds.daily_kind_metadata(kind).title,
+            'custom_role_target': self.targets.custom_role_target,
+        }
+        words = _function(DIVORCE, '_husband_divorce_words', namespace)
+        for expected in ('白银之城老公离婚', '白银老公离婚', '离婚白银老公', '今日白银老公离婚'):
+            self.assertIn(expected, words('silver_husband'))
 
     def test_handlers_are_registered_on_the_husband_services(self) -> None:
         # 三条入口共用一个词表：抽取(fullmatch)、指定(prefix)、列表(fullmatch)

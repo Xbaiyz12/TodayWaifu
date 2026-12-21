@@ -15,7 +15,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from .kind_metadata import DEFAULT_WIFE_GAME_MODES
+from .kind_metadata import DEFAULT_WIFE_GAME_MODES, canonical_game_name
 
 GROUP_GAME_FILE_NAME = 'group_default_game.json'
 
@@ -34,11 +34,11 @@ def _store_path() -> Path:
 def normalise_game_label(raw: object) -> str:
     """把指令参数或配置文件里的值归一成中文游戏名；无法识别时返回空串。
 
-    同时接受中文游戏名与 `wife`/`endfield` 这类 mode 名：控制台与老配置可能写的是 mode，
-    而指令参数是中文。返回空串而不是回落到鸣潮，是为了让调用方能区分「用户写错了」
+    同时接受中文游戏名（含简称，如「白银」）、mode 名与老配置里的值：控制台写的是
+    mode，而指令参数是中文。返回空串而不是回落到鸣潮，是为了让调用方能区分「用户写错了」
     与「用户确实要鸣潮」——静默回落会让写错的人以为设置成功了。
     """
-    text = str(raw or '').strip().strip('"“”‘’')
+    text = canonical_game_name(str(raw or '').strip().strip('"“”‘’'))
     if not text:
         return ''
     if text in DEFAULT_WIFE_GAME_MODES:

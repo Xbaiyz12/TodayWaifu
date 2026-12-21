@@ -57,8 +57,10 @@ def _kind_namespace() -> dict:
     namespace: dict = {}
     _extract_assignment(KIND_PATH, 'DEFAULT_WIFE_GAME_MODES', namespace)
     _extract_assignment(KIND_PATH, 'DEFAULT_WIFE_GAME', namespace)
+    _extract_assignment(KIND_PATH, 'GAME_NAME_ALIASES', namespace)
     _extract_assignment(KIND_PATH, 'HUSBAND_GAME_MODES', namespace)
     _extract_assignment(KIND_PATH, 'HUSBAND_GAME', namespace)
+    _extract_function(KIND_PATH, 'canonical_game_name', namespace)
     _extract_function(KIND_PATH, 'default_wife_mode', namespace)
     _extract_function(KIND_PATH, 'default_wife_game_label', namespace)
     _extract_function(KIND_PATH, 'husband_kind_for_wife_mode', namespace)

@@ -73,6 +73,8 @@ def _load_kind_api() -> dict:
     namespace: dict = {}
     _extract_assignment(KIND_PATH, 'DEFAULT_WIFE_GAME_MODES', namespace)
     _extract_assignment(KIND_PATH, 'DEFAULT_WIFE_GAME', namespace)
+    _extract_assignment(KIND_PATH, 'GAME_NAME_ALIASES', namespace)
+    _extract_function(KIND_PATH, 'canonical_game_name', namespace)
     _extract_function(KIND_PATH, 'default_wife_mode', namespace)
     _extract_function(KIND_PATH, 'default_wife_game_label', namespace)
     return namespace
@@ -91,6 +93,12 @@ class DefaultWifeGameMappingTests(unittest.TestCase):
         self.assertEqual(self.to_mode('战双'), 'pgr')
         self.assertEqual(self.to_mode('终末地'), 'endfield')
         self.assertEqual(self.to_mode('白银之城'), 'silver')
+
+    def test_game_alias_maps_to_same_mode(self) -> None:
+        # 全称太长时用简称；简称与全称必须落到同一个模式与展示名
+        self.assertEqual(self.to_mode('白银'), 'silver')
+        self.assertEqual(self.to_mode(' 白银 '), 'silver')
+        self.assertEqual(self.to_label('silver'), '白银之城')
 
     def test_mode_name_is_passed_through(self) -> None:
         # 老配置或手改 config.json 可能写成 mode 名，不能因此回落到鸣潮
@@ -119,6 +127,8 @@ class DefaultWifeModeFallbackTests(unittest.TestCase):
             'LOG_PREFIX': '[test]',
         }
         _extract_assignment(KIND_PATH, 'DEFAULT_WIFE_GAME_MODES', namespace)
+        _extract_assignment(KIND_PATH, 'GAME_NAME_ALIASES', namespace)
+        _extract_function(KIND_PATH, 'canonical_game_name', namespace)
         _extract_function(KIND_PATH, 'default_wife_mode', namespace)
         _extract_assignment(DAILY_PATH, '_DEFAULT_GAME_ENABLED_KEYS', namespace)
         self.enabled: dict[str, bool] = {}
@@ -208,7 +218,7 @@ class DefaultWifeWiringTests(unittest.TestCase):
     def test_commands_are_registered_on_the_admin_service(self) -> None:
         self.assertIn('@default_game_view_sv.on_fullmatch(', self.source)
         self.assertIn('@default_game_sv.on_prefix(', self.source)
-        self.assertIn("DailyWifeConfig.set_config('DailyWifeDefaultGame', raw)", self.source)
+        self.assertIn("DailyWifeConfig.set_config('DailyWifeDefaultGame', label)", self.source)
         # 查询与设置必须成对出现，否则用户改完无处确认是否生效
         self.assertIn('async def default_wife_game_view', self.source)
         self.assertIn('async def default_wife_game_set', self.source)
@@ -227,8 +237,9 @@ class DefaultWifeWiringTests(unittest.TestCase):
 
     def test_setting_reports_the_effective_game(self) -> None:
         block = self.source.split('async def default_wife_game_set', 1)[1]
-        # 设置了却被回落时必须当场说明，否则用户会以为命令没生效
-        self.assertIn('default_wife_game_label(effective) != raw', block)
+        # 设置了却被回落时必须当场说明，否则用户会以为命令没生效；
+        # 比较的是归一后的规范名（简称「白银」也会先换成「白银之城」）
+        self.assertIn('default_wife_game_label(effective) != label', block)
         self.assertIn('未启用', block)
 
 

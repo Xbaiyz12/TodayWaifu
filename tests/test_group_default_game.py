@@ -71,6 +71,8 @@ class GroupGameStoreTests(unittest.TestCase):
         self.store = _TempStore()
         self.namespace: dict = {'json': json, 'os': os, 'tempfile': tempfile, 'Path': Path}
         _extract_assignment(KIND_PATH, 'DEFAULT_WIFE_GAME_MODES', self.namespace)
+        _extract_assignment(KIND_PATH, 'GAME_NAME_ALIASES', self.namespace)
+        _extract_function(KIND_PATH, 'canonical_game_name', self.namespace)
         _extract_assignment(GROUP_GAME_PATH, 'GROUP_GAME_RESET_WORDS', self.namespace)
         self.namespace['_store_path'] = lambda: self.store.path
         self.namespace['GROUP_GAME_FILE_NAME'] = self.store.path.name
@@ -88,6 +90,14 @@ class GroupGameStoreTests(unittest.TestCase):
         # 手改文件写成 mode 名也要认：否则同一个设置在两种写法下表现不同
         self.assertEqual(self.normalise('endfield'), '终末地')
         self.assertEqual(self.normalise('  战双  '), '战双')
+
+    def test_alias_is_normalised_to_full_game_name(self) -> None:
+        # 简称只用于输入，存档、回显与回落判断一律用规范全称
+        self.assertEqual(self.normalise('白银'), '白银之城')
+        self.assertTrue(self.save('10086', '白银'))
+        self.assertEqual(self.raw('10086'), '白银之城')
+        payload = json.loads(self.store.path.read_text(encoding='utf-8'))
+        self.assertEqual(payload, {'10086': '白银之城'})
 
     def test_rejects_unknown_game_without_falling_back(self) -> None:
         # 回落成鸣潮会让写错的人以为设置成功了，故这里必须返回空串

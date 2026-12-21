@@ -119,6 +119,28 @@ class CustomRoleTargetTableTests(unittest.TestCase):
             self.assertIn(item.head_suffix, item.create_words[0])
             self.assertIn(item.head_suffix, item.title)
 
+    def test_silver_accepts_short_game_name(self) -> None:
+        targets = _load_targets()
+        # 白银之城全称太长：指令里允许写简称「白银」，命令词与展示后缀都按它再生成一套
+        for key, suffix in (('silver', '老婆'), ('silver_husband', '老公')):
+            target = targets.custom_role_target(key)
+            self.assertEqual(target.keywords, ('白银之城', '白银'))
+            self.assertEqual(target.title_aliases, (f'白银{suffix}',))
+            # 全称仍排在最前，提示与帮助文档展示的仍是规范写法
+            self.assertEqual(target.create_words[0], f'创建白银之城{suffix}')
+            self.assertIn(f'创建白银{suffix}', target.create_words)
+            self.assertIn(f'上传白银{suffix}图片', target.upload_words)
+            self.assertIn(f'查看白银{suffix}图片', target.list_words)
+            self.assertIn(f'删除白银{suffix}图片', target.delete_image_words)
+            self.assertIn(f'确认删除白银{suffix}', target.confirm_words)
+            self.assertIn(f'取消删除白银{suffix}', target.cancel_words)
+            self.assertTrue(any(f'删除白银{suffix}' in pattern for pattern in target.delete_role_patterns))
+            self.assertTrue(any(f'白银{suffix}删除' in pattern for pattern in target.delete_role_patterns))
+        # 没有别名的游戏不应凭空多出命令词
+        endfield = targets.custom_role_target('endfield')
+        self.assertEqual(endfield.keywords, ('终末地',))
+        self.assertEqual(endfield.title_aliases, ())
+
     def test_each_game_has_an_isolated_data_store(self) -> None:
         targets = _load_targets()
         maps = [item.map_name for item in targets.CUSTOM_ROLE_TARGETS.values()]
@@ -211,7 +233,15 @@ class CustomRoleWiringTests(unittest.TestCase):
         source = self._source('divorce.py')
         # 没有官方图库不等于不需要换：抽到不想要的角色必须有当天退出的出口
         self.assertIn("ENDFIELD_DIVORCE_COMMANDS = ('终末地老婆离婚', '离婚终末地老婆')", source)
-        self.assertIn("SILVER_DIVORCE_COMMANDS = ('白银之城老婆离婚', '离婚白银之城老婆')", source)
+        self.assertIn(
+            "SILVER_DIVORCE_COMMANDS = (\n"
+            "    '白银之城老婆离婚',\n"
+            "    '离婚白银之城老婆',\n"
+            "    '白银老婆离婚',\n"
+            "    '离婚白银老婆',\n"
+            ")",
+            source,
+        )
         self.assertIn("await _send_divorce(bot, ev, 'endfield')", source)
         self.assertIn("await _send_divorce(bot, ev, 'silver')", source)
 

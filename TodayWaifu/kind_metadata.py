@@ -232,15 +232,27 @@ DEFAULT_WIFE_GAME_MODES: dict[str, str] = {
 
 DEFAULT_WIFE_GAME = '鸣潮'
 
+# 游戏名简称：全称太长，指令与配置里允许用简称代替。
+# 只用于输入识别，展示文案、存储桶与配置值仍统一用规范全称，避免出现两套标签。
+GAME_NAME_ALIASES: dict[str, str] = {
+    '白银': '白银之城',
+}
+
+
+def canonical_game_name(raw: object) -> str:
+    """把游戏名简称换成规范全称；不是简称的写法原样返回（去首尾空白）。"""
+    text = str(raw or '').strip()
+    return GAME_NAME_ALIASES.get(text, text)
+
 
 def default_wife_mode(raw: str) -> str:
     """把配置值或指令参数换成抽取模式名。
 
-    同时接受中文游戏名与 mode 名：控制台下拉写的是中文，而老配置或用户手改的
-    config.json 可能写成 `nte` 这类值，两种都要认。无法识别时按鸣潮处理，
+    同时接受中文游戏名（含简称）与 mode 名：控制台下拉写的是中文，而老配置或用户
+    手改的 config.json 可能写成 `nte` 这类值，两种都要认。无法识别时按鸣潮处理，
     与 `daily_kind_metadata` 的回落策略一致——默认值失效不该让「今日老婆」报错。
     """
-    text = str(raw or '').strip()
+    text = canonical_game_name(raw)
     if text in DEFAULT_WIFE_GAME_MODES:
         return DEFAULT_WIFE_GAME_MODES[text]
     if text in DEFAULT_WIFE_GAME_MODES.values():
@@ -280,7 +292,7 @@ def husband_mode(raw: str) -> str:
     与 `default_wife_mode` 同一口径：控制台与指令用中文游戏名，老配置里可能直接
     写 `nte_husband` 这类模式名，两种都要认。
     """
-    text = str(raw or '').strip()
+    text = canonical_game_name(raw)
     if text in HUSBAND_GAME_MODES:
         return HUSBAND_GAME_MODES[text]
     if text in HUSBAND_GAME_MODES.values():

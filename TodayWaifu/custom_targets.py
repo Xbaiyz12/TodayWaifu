@@ -45,15 +45,30 @@ class CustomRoleTarget:
     # 单独成字段而不是在 _build_commands 里拼死「老婆」，否则「上传老公图片」只能靠
     # 另写一套指令词，两套词很容易互相遮蔽。
     head_suffix: str = '老婆'
+    # 游戏名简称：全称太长时用户会写简称（如「白银」），同义词只扩展命令与识别，
+    # 展示标题、数据文件与抽取模式仍按全称与 key 走。
+    game_aliases: tuple[str, ...] = ()
     # 旧版命令词（无游戏前缀）：只给鸣潮登记，升级后老用户的习惯不能突然失效。
     # 这些词与新词语义完全等价，注册时一并绑定，帮助文档只展示新词。
     legacy_commands: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # 指令词集合，见 _build_commands
     commands: dict[str, tuple[str, ...]] = field(init=False)
 
+    @property
+    def keywords(self) -> tuple[str, ...]:
+        """游戏名的全部可写形式：规范全称在前，简称在后。"""
+        if not self.keyword:
+            return ()
+        return tuple(dict.fromkeys((self.keyword, *self.game_aliases)))
+
+    @property
+    def title_aliases(self) -> tuple[str, ...]:
+        """带称呼的简称标题，例如「白银老婆」「白银老公」。"""
+        return tuple(f'{alias}{self.head_suffix}' for alias in self.game_aliases)
+
     def __post_init__(self) -> None:
         # frozen dataclass 需用 object.__setattr__ 赋值
-        base = _build_commands(self.keyword, self.head_suffix)
+        base = _build_commands(self.keyword, self.head_suffix, self.game_aliases)
         # 新词在前、旧词在后：注册顺序决定不了匹配结果（前缀匹配是精确前缀判断），
         # 但提示与排查时看第一个词就是推荐写法
         merged = {
@@ -92,27 +107,35 @@ class CustomRoleTarget:
         return self.commands['delete_role_pattern']
 
 
-def _build_commands(keyword: str, head_suffix: str = '老婆') -> dict[str, tuple[str, ...]]:
+def _build_commands(
+    keyword: str, head_suffix: str = '老婆', game_aliases: tuple[str, ...] = ()
+) -> dict[str, tuple[str, ...]]:
     """按关键词生成七组指令词。
 
     `keyword` 是游戏名（鸣潮/异环/终末地/白银之城），命令在「创建/上传/查看/删除」与称呼
     之间插入该名字，例如「创建终末地老婆」「上传终末地老婆图片」。老公目标没有游戏前缀，
     keyword 为空、head_suffix 为「老公」，得到「创建老公」「上传老公图片」。
     鸣潮最初不带前缀，改名为带前缀后由 `legacy_commands` 续上旧词。
+    `game_aliases` 里的简称（如「白银」）会再生成一套同结构的命令，规范全称仍排在最前。
     """
-    head = f'{keyword}{head_suffix}'
-    return {
-        'create': (f'创建{head}', f'{head}创建'),
-        'upload': (f'上传{head}图片', f'{head}上传图片'),
-        'list': (f'查看{head}图片', f'{head}图片'),
-        'delete_image': (f'删除{head}图片', f'{head}删除图片', f'{head}删图片'),
-        'confirm': (f'确认删除{head}', f'{head}删除确认'),
-        'cancel': (f'取消删除{head}', f'{head}删除取消'),
-        # 删除整角色：负向先行断言排除「图片/确认/取消」，它们各有更具体的命令处理
-        'delete_role_pattern': (
-            rf'^(?:删除{head}|{head}删除)(?!图片|确认|取消)(?P<role>.+)$',
-        ),
+    keywords = tuple(dict.fromkeys((keyword, *game_aliases))) if keyword else ('',)
+    commands: dict[str, list[str]] = {
+        group: []
+        for group in ('create', 'upload', 'list', 'delete_image', 'confirm', 'cancel', 'delete_role_pattern')
     }
+    for item in keywords:
+        head = f'{item}{head_suffix}'
+        commands['create'].extend((f'创建{head}', f'{head}创建'))
+        commands['upload'].extend((f'上传{head}图片', f'{head}上传图片'))
+        commands['list'].extend((f'查看{head}图片', f'{head}图片'))
+        commands['delete_image'].extend((f'删除{head}图片', f'{head}删除图片', f'{head}删图片'))
+        commands['confirm'].extend((f'确认删除{head}', f'{head}删除确认'))
+        commands['cancel'].extend((f'取消删除{head}', f'{head}删除取消'))
+        # 删除整角色：负向先行断言排除「图片/确认/取消」，它们各有更具体的命令处理
+        commands['delete_role_pattern'].append(
+            rf'^(?:删除{head}|{head}删除)(?!图片|确认|取消)(?P<role>.+)$'
+        )
+    return {group: tuple(words) for group, words in commands.items()}
 
 
 CUSTOM_ROLE_TARGETS: dict[str, CustomRoleTarget] = {
@@ -156,6 +179,7 @@ CUSTOM_ROLE_TARGETS: dict[str, CustomRoleTarget] = {
         game='白银之城',
         title='白银之城老婆',
         keyword='白银之城',
+        game_aliases=('白银',),
         map_name='custom_role_map_silver.json',
         pile_name='custom_role_pile_silver',
     ),
@@ -211,6 +235,7 @@ CUSTOM_ROLE_TARGETS: dict[str, CustomRoleTarget] = {
         game='白银之城',
         title='白银之城老公',
         keyword='白银之城',
+        game_aliases=('白银',),
         head_suffix='老公',
         map_name='custom_role_map_silver_husband.json',
         pile_name='custom_role_pile_silver_husband',

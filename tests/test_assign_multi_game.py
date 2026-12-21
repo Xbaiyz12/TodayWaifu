@@ -82,6 +82,9 @@ class AssignWordsTests(unittest.TestCase):
         self.assertEqual(self.assign_words('endfield')[0], '分配终末地老婆')
         self.assertEqual(self.assign_words('nte')[0], '分配异环老婆')
         self.assertEqual(self.assign_words('silver')[0], '分配白银之城老婆')
+        # 白银之城简称「白银」同样生成分配指令
+        self.assertIn('分配白银老婆', self.assign_words('silver'))
+        self.assertIn('分配今日白银老婆', self.assign_words('silver'))
         for key in ('nte', 'endfield', 'silver'):
             for word in self.assign_words(key):
                 self.assertTrue(word.startswith('分配'), word)
@@ -110,6 +113,8 @@ class AssignTargetRoutingTests(unittest.TestCase):
         self.assertEqual(self.routing('分配终末地老婆'), 'endfield')
         self.assertEqual(self.routing('分配异环老婆'), 'nte')
         self.assertEqual(self.routing('分配白银之城老婆'), 'silver')
+        self.assertEqual(self.routing('分配白银老婆'), 'silver')
+        self.assertEqual(self.routing('分配今日白银老婆'), 'silver')
         self.assertEqual(self.routing('分配鸣潮老婆'), 'wife')
 
     def test_husband_command_word_selects_husband_pool(self) -> None:
@@ -118,6 +123,8 @@ class AssignTargetRoutingTests(unittest.TestCase):
         self.assertEqual(self.routing('分配今日终末地老公', 'husband'), 'endfield_husband')
         self.assertEqual(self.routing('分配鸣潮老公', 'husband'), 'husband')
         self.assertEqual(self.routing('分配白银之城老公', 'husband'), 'silver_husband')
+        self.assertEqual(self.routing('分配白银老公', 'husband'), 'silver_husband')
+        self.assertEqual(self.routing('分配今日白银老公', 'husband'), 'silver_husband')
 
     def test_bare_command_falls_back_to_given_default(self) -> None:
         self.assertEqual(self.routing('分配老婆'), 'wife')
@@ -130,6 +137,9 @@ class AssignTargetRoutingTests(unittest.TestCase):
         # 「分配老婆 终末地 莱万汀」：游戏名落在参数里，若当角色名去查永远查不到
         self.assertEqual(self.split('终末地 莱万汀', 'wife'), ('endfield', '莱万汀'))
         self.assertEqual(self.split('白银之城的 薇薇安', 'wife'), ('silver', '薇薇安'))
+        # 简称写在参数里同样要剥掉；全称不能被简称截成「之城 薇薇安」
+        self.assertEqual(self.split('白银 灰姑娘', 'wife'), ('silver', '灰姑娘'))
+        self.assertEqual(self.split('白银 某某', 'husband'), ('silver_husband', '某某'))
         self.assertEqual(self.split('异环 阮·梅', 'nte'), ('nte', '阮·梅'))
 
     def test_plain_role_name_is_untouched(self) -> None:

@@ -478,12 +478,12 @@
     {
       "file": "TodayWaifu/daily.py",
       "function": "daily_silver_wife_prefix",
-      "decorator": "specify_wife_sv.on_prefix('今日白银之城老婆', block=True, to_ai='为当前用户指定今天的白银之城老婆角色。\\n    该功能需要先在控制台开启，且角色必须已由管理员上传过图片。\\n    仅当用户明确指定了白银之城角色名时调用；随机抽取请调用 daily_silver_wife_full。\\n    Args:\\n        text: 白银之城角色名；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日白银之城老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定白银之城老婆'])"
+      "decorator": "specify_wife_sv.on_prefix(('今日白银之城老婆', '今日白银老婆'), block=True, to_ai='为当前用户指定今天的白银之城老婆角色。\\n    该功能需要先在控制台开启，且角色必须已由管理员上传过图片。\\n    仅当用户明确指定了白银之城角色名时调用；随机抽取请调用 daily_silver_wife_full。\\n    Args:\\n        text: 白银之城角色名；需具备「今日老婆-指定老婆」服务权限（默认主人）。\\n    ', covers=['按角色名指定当前用户的今日白银之城老婆（需指定老婆服务权限）'], aliases=['今日老婆·指定白银之城老婆'])"
     },
     {
       "file": "TodayWaifu/daily.py",
       "function": "daily_silver_wife_full",
-      "decorator": "daily_silver_wife_sv.on_fullmatch('今日白银之城老婆', block=True, to_ai='随机抽取当前用户今天的白银之城老婆。\\n    该功能需要先在控制台开启；素材来自管理员上传的自定义角色。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['白银之城角色每日随机抽取（素材来自自定义上传）'], aliases=['今日老婆·抽白银之城老婆', '今日老婆·今日白银之城老婆'])"
+      "decorator": "daily_silver_wife_sv.on_fullmatch(('今日白银之城老婆', '今日白银老婆'), block=True, to_ai='随机抽取当前用户今天的白银之城老婆。\\n    该功能需要先在控制台开启；素材来自管理员上传的自定义角色。\\n    Args:\\n        text: 无需参数，留空。\\n    ', covers=['白银之城角色每日随机抽取（素材来自自定义上传）'], aliases=['今日老婆·抽白银之城老婆', '今日老婆·今日白银之城老婆'])"
     },
     {
       "file": "TodayWaifu/daily.py",
@@ -498,7 +498,7 @@
     {
       "file": "TodayWaifu/daily.py",
       "function": "default_wife_game_set",
-      "decorator": "default_game_sv.on_prefix(('设置默认老婆', '默认老婆设置', '切换默认老婆', '设置默认老公', '设置默认游戏', '切换默认游戏'), block=True, to_ai='把默认抽取的游戏改成指定作品，立即生效。这是全服设置，老婆与老公共用。\\n    仅当用户明确要切换默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城。\\n    ', covers=['修改默认老婆/老公对应的游戏（写入 DailyWifeDefaultGame，立即生效）'], aliases=['今日老婆·设置默认老婆', '今日老婆·设置默认老公'])"
+      "decorator": "default_game_sv.on_prefix(('设置默认老婆', '默认老婆设置', '切换默认老婆', '设置默认老公', '设置默认游戏', '切换默认游戏'), block=True, to_ai='把默认抽取的游戏改成指定作品，立即生效。这是全服设置，老婆与老公共用。\\n    仅当用户明确要切换默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城（可简写「白银」）。\\n    ', covers=['修改默认老婆/老公对应的游戏（写入 DailyWifeDefaultGame，立即生效）'], aliases=['今日老婆·设置默认老婆', '今日老婆·设置默认老公'])"
     },
     {
       "file": "TodayWaifu/daily.py",
@@ -508,7 +508,7 @@
     {
       "file": "TodayWaifu/daily.py",
       "function": "group_wife_game_set",
-      "decorator": "group_game_sv.on_prefix(('设置本群老婆', '设置本群默认老婆', '本群老婆设置', '设置本群老公', '设置本群游戏', '设置本群默认游戏'), block=True, to_ai='把本群默认抽取的游戏改成指定作品，只影响当前群。老婆与老公共用这份设置。\\n    仅当用户明确要切换本群的默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城；填「默认」则恢复跟随全服。\\n    ', covers=['修改本群默认游戏（群主/群管理员，只影响当前群；老婆与老公都按它抽）'], aliases=['今日老婆·设置本群老婆', '今日老婆·设置本群老公'])"
+      "decorator": "group_game_sv.on_prefix(('设置本群老婆', '设置本群默认老婆', '本群老婆设置', '设置本群老公', '设置本群游戏', '设置本群默认游戏'), block=True, to_ai='把本群默认抽取的游戏改成指定作品，只影响当前群。老婆与老公共用这份设置。\\n    仅当用户明确要切换本群的默认游戏时调用；不能用于抽取角色。\\n    Args:\\n        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城（可简写「白银」）；填「默认」则恢复跟随全服。\\n    ', covers=['修改本群默认游戏（群主/群管理员，只影响当前群；老婆与老公都按它抽）'], aliases=['今日老婆·设置本群老婆', '今日老婆·设置本群老公'])"
     },
     {
       "file": "TodayWaifu/daily.py",

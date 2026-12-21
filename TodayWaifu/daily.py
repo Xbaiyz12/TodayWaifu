@@ -80,6 +80,7 @@ from .shared import (
     _qq_bot_mode_enabled,
     daily_silver_wife_sv,
     default_game_view_sv,
+    canonical_game_name,
     resolve_display_name,
     _is_official_qq_event,
     _marry_member_enabled,
@@ -719,8 +720,9 @@ def _assign_words(target_key: str) -> tuple[str, ...]:
     if target_key == 'pgr':
         # 战双老婆不在目标表里，custom_role_target 会回落成鸣潮，拿不到正确标题
         return ('分配战双老婆', '分配今日战双老婆')
-    title = custom_role_target(target_key).title
-    return (f'分配{title}', f'分配今日{title}')
+    target = custom_role_target(target_key)
+    titles = (target.title, *getattr(target, 'title_aliases', ()))
+    return tuple(word for title in titles for word in (f'分配{title}', f'分配今日{title}'))
 
 
 def _split_assign_game(role_name: str, target: str) -> tuple[str, str]:
@@ -745,10 +747,12 @@ def _split_assign_game(role_name: str, target: str) -> tuple[str, str]:
     for item in CUSTOM_ROLE_TARGETS.values():
         if not item.keyword or item.head_suffix != suffix:
             continue
-        if role_name.startswith(item.keyword):
-            rest = role_name[len(item.keyword) :].lstrip(' 的')
-            if rest:
-                return item.key, rest
+        # 简称与全称都认，且长的排前面：「白银之城 灰姑娘」不能被「白银」抢先剥成「之城 灰姑娘」
+        for keyword in sorted(getattr(item, 'keywords', (item.keyword,)), key=len, reverse=True):
+            if role_name.startswith(keyword):
+                rest = role_name[len(keyword) :].lstrip(' 的')
+                if rest:
+                    return item.key, rest
     return target, role_name
 
 
@@ -1408,7 +1412,7 @@ async def daily_endfield_wife_full(bot: Bot, ev: Event) -> None:
 
 
 @specify_wife_sv.on_prefix(
-    '今日白银之城老婆',
+    ('今日白银之城老婆', '今日白银老婆'),
     block=True,
     to_ai="""为当前用户指定今天的白银之城老婆角色。
     该功能需要先在控制台开启，且角色必须已由管理员上传过图片。
@@ -1433,7 +1437,7 @@ async def daily_silver_wife_prefix(bot: Bot, ev: Event) -> None:
 
 
 @daily_silver_wife_sv.on_fullmatch(
-    '今日白银之城老婆',
+    ('今日白银之城老婆', '今日白银老婆'),
     block=True,
     to_ai="""随机抽取当前用户今天的白银之城老婆。
     该功能需要先在控制台开启；素材来自管理员上传的自定义角色。
@@ -1496,7 +1500,7 @@ async def default_wife_game_view(bot: Bot, ev: Event) -> None:
     # 配置值与生效值不一致，说明所选作品被关掉了：必须说清，否则用户会以为设置没保存
     if effective != configured:
         lines.append(f'（配置为{default_wife_game_label(configured)}，但该作品未启用，已回落到鸣潮）')
-    lines.append(f'可选：{" / ".join(DEFAULT_WIFE_GAME_MODES)}')
+    lines.append(f'可选：{" / ".join(DEFAULT_WIFE_GAME_MODES)}（白银之城也可写「白银」）')
     lines.append('老婆和老公都按这个游戏抽（今天抽哪家 = 这个设置 + 命令里写的游戏名）')
     lines.append('修改本群：设置本群老婆 终末地（群主/群管理）')
     lines.append('修改全服默认：设置默认老婆 异环')
@@ -1509,7 +1513,7 @@ async def default_wife_game_view(bot: Bot, ev: Event) -> None:
     to_ai="""把默认抽取的游戏改成指定作品，立即生效。这是全服设置，老婆与老公共用。
     仅当用户明确要切换默认游戏时调用；不能用于抽取角色。
     Args:
-        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城。
+        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城（可简写「白银」）。
     """,
     covers=['修改默认老婆/老公对应的游戏（写入 DailyWifeDefaultGame，立即生效）'],
     aliases=['今日老婆·设置默认老婆', '今日老婆·设置默认老公'],
@@ -1519,10 +1523,12 @@ async def default_wife_game_set(bot: Bot, ev: Event) -> None:
     options = ' / '.join(DEFAULT_WIFE_GAME_MODES)
     if not raw:
         return await _safe_send(bot, f'请在命令后加上游戏名，例如：设置默认老婆 异环\n可选：{options}')
-    if raw not in DEFAULT_WIFE_GAME_MODES:
-        return await _safe_send(bot, f'不支持的游戏：{raw}\n可选：{options}')
-    # 写入即落盘（StringConfig.set_config 内部会 write_config），无需重启
-    if not DailyWifeConfig.set_config('DailyWifeDefaultGame', raw):
+    label = canonical_game_name(raw)
+    if label not in DEFAULT_WIFE_GAME_MODES:
+        return await _safe_send(bot, f'不支持的游戏：{raw}\n可选：{options}（白银之城可简写为「白银」）')
+    # 写入即落盘（StringConfig.set_config 内部会 write_config），无需重启。
+    # 简称先归一成规范全称，配置里只出现一种写法，回显与启用开关都按全称查。
+    if not DailyWifeConfig.set_config('DailyWifeDefaultGame', label):
         return await _safe_send(
             bot,
             '保存失败：未找到配置项或配置文件不可写，请检查 data/TodayWaifu/config.json 的权限。',
@@ -1530,10 +1536,10 @@ async def default_wife_game_set(bot: Bot, ev: Event) -> None:
     # 这里只改了全服默认：按全局口径算生效值，不能读本群覆盖，否则本群已单独设置时
     # 提示会拿别人的值当结果
     effective = _default_wife_mode()
-    text = f'全服默认游戏已设置为：{raw}（「今日老婆」与「今日老公」都抽它）'
+    text = f'全服默认游戏已设置为：{label}（「今日老婆」与「今日老公」都抽它）'
     # 设置了却抽不到是常见的困惑来源：当场说明会回落到哪个作品，比让用户自己试更省事
-    if default_wife_game_label(effective) != raw:
-        text += f'\n注意：{raw}当前未启用，抽取时会回落到{default_wife_game_label(effective)}；请先在控制台开启它'
+    if default_wife_game_label(effective) != label:
+        text += f'\n注意：{label}当前未启用，抽取时会回落到{default_wife_game_label(effective)}；请先在控制台开启它'
     await _safe_send(bot, text)
 
 
@@ -1593,7 +1599,7 @@ async def group_wife_game_view(bot: Bot, ev: Event) -> None:
     # 设了却抽不到是常见的困惑来源，当场说明回落结果
     if effective != default_wife_mode(override or str(_cfg('DailyWifeDefaultGame') or '')):
         lines.append(f'注意：所设游戏未启用，实际会回落到{default_wife_game_label(effective)}')
-    lines.append(f'可选：{" / ".join(DEFAULT_WIFE_GAME_MODES)}')
+    lines.append(f'可选：{" / ".join(DEFAULT_WIFE_GAME_MODES)}（白银之城也可写「白银」）')
     lines.append('修改（群主/群管理）：设置本群老婆 终末地；恢复跟随全服：设置本群老婆 默认')
     await _safe_send(bot, '\n'.join(lines))
 
@@ -1604,7 +1610,7 @@ async def group_wife_game_view(bot: Bot, ev: Event) -> None:
     to_ai="""把本群默认抽取的游戏改成指定作品，只影响当前群。老婆与老公共用这份设置。
     仅当用户明确要切换本群的默认游戏时调用；不能用于抽取角色。
     Args:
-        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城；填「默认」则恢复跟随全服。
+        text: 游戏名，可选：鸣潮 / 异环 / 战双 / 终末地 / 白银之城（可简写「白银」）；填「默认」则恢复跟随全服。
     """,
     covers=['修改本群默认游戏（群主/群管理员，只影响当前群；老婆与老公都按它抽）'],
     aliases=['今日老婆·设置本群老婆', '今日老婆·设置本群老公'],
@@ -1636,7 +1642,7 @@ async def group_wife_game_set(bot: Bot, ev: Event) -> None:
     if not label and raw not in GROUP_GAME_RESET_WORDS:
         return await _safe_send(
             bot,
-            f'不支持的游戏：{raw}\n可选：{options}\n恢复跟随全服：设置本群老婆 默认',
+            f'不支持的游戏：{raw}\n可选：{options}（白银之城可简写为「白银」）\n恢复跟随全服：设置本群老婆 默认',
         )
     if not save_group_game(group_id, label or raw):
         return await _safe_send(bot, '保存失败：数据目录不可写，请检查 data/TodayWaifu 的权限。')
@@ -1705,9 +1711,12 @@ def _assign_target_from_command(command: str, fallback: str = 'wife') -> str:
     for item in CUSTOM_ROLE_TARGETS.values():
         if not item.keyword:
             continue
-        head = f'{item.keyword}{item.head_suffix}'
-        if head in text and (matched is None or len(head) > matched[0]):
-            matched = (len(head), item.key)
+        # 同一目标的简称与全称都参与匹配；按整体长度取最长，避免「异环老公」被「异环」截走
+        keywords = getattr(item, 'keywords', None) or (item.keyword,)
+        for keyword in keywords:
+            head = f'{keyword}{item.head_suffix}'
+            if head in text and (matched is None or len(head) > matched[0]):
+                matched = (len(head), item.key)
     # 战双老婆没有目标登记项，但「分配战双老婆」的命中词同样要能反查到 pgr
     for game, key in _EXTRA_ASSIGN_HEADS:
         head = f'{game}老婆'
@@ -1813,7 +1822,11 @@ def _husband_words(template: str, legacy: tuple[str, ...] = ()) -> tuple[str, ..
     template 里的 `{title}` 取目标展示名（鸣潮老公/异环老公/…），因此新增一个游戏
     只要在 CUSTOM_ROLE_TARGETS 里登记，命令就自动出现，不必再手抄一遍。
     """
-    words = [template.format(title=custom_role_target(kind).title) for kind in DAILY_HUSBAND_KINDS]
+    words: list[str] = []
+    for kind in DAILY_HUSBAND_KINDS:
+        target = custom_role_target(kind)
+        for title in (target.title, *getattr(target, 'title_aliases', ())):
+            words.append(template.format(title=title))
     return tuple(dict.fromkeys((*legacy, *words)))
 
 

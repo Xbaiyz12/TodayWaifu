@@ -31,6 +31,7 @@ from .shared import (
     _find_held_daily_kind,
 )
 from .constants import DAILY_FAVOR_KINDS, DAILY_MUTEX_WIFE_KINDS, _cfg_int
+from .custom_targets import custom_role_target
 
 # 同一语义提供多组命令写法：各平台用户习惯不同（「离婚」「和老婆离婚」「今日老婆离婚」
 # 都在实际使用中出现），全部列入匹配集合，避免用户因措辞差异而收不到响应。
@@ -51,7 +52,16 @@ DIVORCE_COMMANDS = (
 # 老公按游戏分池后，每个游戏一组词：`异环老公离婚` 只能离异环老公，不能碰鸣潮的记录。
 def _husband_divorce_words(kind: str) -> tuple[str, ...]:
     title = _daily_item_title(kind)
-    return (f'{title}离婚', f'离婚{title}', f'今日{title}离婚', f'和{title}离婚')
+    # 游戏名简称（如「白银老公」）同样要能离婚，与「今日白银老公」的写法保持一致
+    target = custom_role_target(kind)
+    titles = (title, *getattr(target, 'title_aliases', ()))
+    return tuple(
+        dict.fromkeys(
+            word
+            for item in titles
+            for word in (f'{item}离婚', f'离婚{item}', f'今日{item}离婚', f'和{item}离婚')
+        )
+    )
 
 
 HUSBAND_DIVORCE_COMMANDS = tuple(
@@ -73,9 +83,14 @@ SHOTA_DIVORCE_COMMANDS = (
 NTE_DIVORCE_COMMANDS = ('异环老婆离婚', '离婚异环老婆')
 PGR_DIVORCE_COMMANDS = ('战双老婆离婚', '离婚战双老婆')
 # 终末地与白银之城没有官方图库，但同样需要「不满意就换一个」的出口，
-# 否则抽到不想要的角色只能等到次日。
+# 否则抽到不想要的角色只能等到次日。白银之城也接受简称「白银」。
 ENDFIELD_DIVORCE_COMMANDS = ('终末地老婆离婚', '离婚终末地老婆')
-SILVER_DIVORCE_COMMANDS = ('白银之城老婆离婚', '离婚白银之城老婆')
+SILVER_DIVORCE_COMMANDS = (
+    '白银之城老婆离婚',
+    '离婚白银之城老婆',
+    '白银老婆离婚',
+    '离婚白银老婆',
+)
 
 
 def _divorce_result_name(kind: str, name: str) -> str:
