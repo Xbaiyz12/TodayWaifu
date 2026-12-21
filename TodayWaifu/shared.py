@@ -246,8 +246,8 @@ from .kind_metadata import (
     DailyKindMetadata,
     husband_mode,
     default_wife_mode,
-    canonical_game_name,
     husband_game_label,
+    canonical_game_name,
     default_wife_game_label,
     husband_kind_for_wife_mode,
 )
