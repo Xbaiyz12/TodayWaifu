@@ -22,6 +22,7 @@ from .shared import (
     _safe_send,
     divorce_sv,
     _wife_state,
+    _has_active_wife,
     _active_safe_wife,
     _daily_item_title,
     _daily_bucket_name,
@@ -475,31 +476,35 @@ REROLL_COMMANDS = ('换老婆', '换今日老婆', '重新抽老婆', '换个老
 async def _send_reroll_wife(bot: Bot, ev: Event) -> None:
     """换老婆：删当前记录 + 扣积分 + 重抽。
 
-    「当前记录」可能是池桶里的那条，也可能是被抢后补偿到 ``safe_wives`` 的那条：
-    后者不占任何池桶，只查 ``_daily_bucket_name('wife')`` 会把它判成「今天还没有老婆」。
+    「当前记录」可能是任意一个老婆池（鸣潮/异环/战双/终末地/白银之城）里的那条，
+    也可能是被抢后补偿到 ``safe_wives`` 的那条。两个坑都不能踩：只查
+    ``_daily_bucket_name('wife')`` 会把其它游戏的老婆判成「今天还没有老婆」；
+    只按默认池重抽则会把用户从别的游戏换回鸣潮，换出来的不是他正在持有的那一池。
+    跨池互斥保证老婆组内最多一个池命中，因此按持有池删除、再按同一池重抽即可。
 
     校验分两段：锁外先做「有没有老婆 / 候选池是否可用 / 余额是否足够」的快速判定与扣费，
     锁内再复核一次状态才真正删除。复核不可省略——扣费与删除之间的窗口足够让老婆被抢走
     或被送出，此时删除会抹掉留痕并绕过补偿重抽的限制。
     """
+    from .pgr import _send_daily_pgr_wife
     from .daily import _send_daily_wife
     from .shared import _filter_by_mode, _load_candidates
 
     user_key = _user_key(ev)
     context = await _load_daily_context(ev)
-    bucket = _daily_bucket_name('wife')
+    # 补偿老婆由 _find_held_daily_kind 归回鸣潮池；没持有时回落 'wife'，由下面按「没有老婆」拦截。
+    target_kind = _find_held_daily_kind(context, user_key, 'wife')
+    bucket = _daily_bucket_name(target_kind)
     current = context[bucket].get(user_key)
-    # 补偿老婆（被抢后重抽的那一个）不落池桶：只查 wives 会把它当成「没有老婆」，
-    # 用户看得见自己有个带「(补)」后缀的老婆却换不掉，只能先离婚再抽——一步的活变两步。
     safe_current = _active_safe_wife(context, user_key)
 
-    held = isinstance(current, dict) and _wife_state(current) == 'owned'
+    held = _has_active_wife(current)
     if not held and safe_current is None:
         return await _safe_send(bot, '你今天还没有老婆，先抽一个再换吧～')
 
     # 候选池为空时重抽必然失败，必须先拦在扣费之前，否则用户既扣分又丢老婆。
-    candidates, error = await _load_candidates('wife')
-    if error or not candidates or not _filter_by_mode(candidates, 'wife'):
+    candidates, error = await _load_candidates(target_kind)
+    if error or not candidates or not _filter_by_mode(candidates, target_kind):
         return await _safe_send(bot, error or '现在没有可用的老婆角色，稍后再试试吧～')
 
     try:
@@ -518,20 +523,26 @@ async def _send_reroll_wife(bot: Bot, ev: Event) -> None:
     # 连带抹掉 stolen_by 之类的留痕，等于让被抢的人花积分洗掉「被抢」状态再抽一个全新的，
     # 绕过补偿重抽的限制。复核不通过时把积分退回，用户不会为一次没生效的操作付费。
     removed = False
+    redraw_kind = target_kind
     async with _daily_context_lock(ev):
         context = await _load_daily_context(ev)
-        current = context[bucket].get(user_key)
+        # 锁内重新解析持有池：扣费到这里的窗口里状态可能已被抢/送/离婚改写，
+        # 按最新状态定位要删的那条，不能用锁外读到的旧池子。
+        held_kind = _find_held_daily_kind(context, user_key, 'wife')
+        lock_bucket = _daily_bucket_name(held_kind)
+        current = context[lock_bucket].get(user_key)
         safe_current = _active_safe_wife(context, user_key)
-        held = isinstance(current, dict) and _wife_state(current) == 'owned'
+        held = isinstance(current, dict) and bool(current.get('name')) and _wife_state(current) == 'owned'
         if held or safe_current is not None:
             # 删除记录而非标记离婚，使 _send_daily_wife 走新建分支。
-            deletes: list[tuple[str, str]] = [(bucket, user_key)]
+            deletes: list[tuple[str, str]] = [(lock_bucket, user_key)]
             if safe_current is not None:
                 # 补偿老婆要连同「被抢」的旧记录一起清掉：只删 safe_wives 的话，重抽仍会
                 # 命中补偿分支，用户花了积分换来的又是一个「(补)」，白花钱。
                 deletes.append(('safe_wives', user_key))
             await _save_daily_records(ev, [], deletes=deletes)
             removed = True
+            redraw_kind = held_kind
 
     if not removed:
         await _add_points(ev.user_id, ev.bot_id, _reroll_cost())
@@ -541,7 +552,11 @@ async def _send_reroll_wife(bot: Bot, ev: Event) -> None:
     await _set_card(ev, user_key, 'locked', False)
 
     await _safe_send(bot, f'已消耗 {_reroll_cost()} 积分，正在为你重新抽取老婆…')
-    await _send_daily_wife(bot, ev, 'wife')
+    if redraw_kind == 'pgr':
+        # 战双有独立的抽取、图片发送与文案链路，不能走 _send_daily_wife
+        await _send_daily_pgr_wife(bot, ev, '')
+    else:
+        await _send_daily_wife(bot, ev, redraw_kind)
 
 
 @divorce_sv.on_fullmatch(

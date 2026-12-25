@@ -28,7 +28,15 @@ GIFT_PATH = ROOT / 'TodayWaifu' / 'gift.py'
 
 USER = '30002'
 # 只保留被测代码实际用到的桶名，其余按需在用例里补齐。
-BUCKETS = {'wife': 'wives', 'loli': 'lolis'}
+WIFE_KINDS = ('wife', 'nte', 'pgr', 'endfield', 'silver')
+BUCKETS = {
+    'wife': 'wives',
+    'loli': 'lolis',
+    'nte': 'nte_wives',
+    'pgr': 'pgr_wives',
+    'endfield': 'endfield_wives',
+    'silver': 'silver_wives',
+}
 
 
 def _extract(path: Path, names: tuple[str, ...], namespace: dict[str, object], *, drop_imports: bool = False) -> None:
@@ -56,9 +64,14 @@ def _extract(path: Path, names: tuple[str, ...], namespace: dict[str, object], *
 
 
 def _store_helpers() -> dict[str, object]:
-    """真实的状态判定三件套，取自 daily_store.py 而非本文件另写一份。"""
+    """真实的状态判定与持有池解析，取自 daily_store.py 而非本文件另写一份。"""
     namespace: dict[str, object] = {}
-    _extract(STORE_PATH, ('_wife_state', '_has_active_wife', '_active_safe_wife'), namespace)
+    _extract(
+        STORE_PATH,
+        ('_wife_state', '_has_active_wife', '_active_safe_wife', '_group_held_kind', '_find_held_daily_kind'),
+        namespace,
+    )
+    namespace['_DAILY_POOL_GROUPS'] = {kind: WIFE_KINDS for kind in WIFE_KINDS}
     return namespace
 
 
@@ -105,6 +118,7 @@ class RerollSafeWifeTests(unittest.IsolatedAsyncioTestCase):
         save = AsyncMock()
         safe_send = AsyncMock()
         send_daily = AsyncMock()
+        send_pgr = AsyncMock()
         set_card = AsyncMock()
         spend = AsyncMock(return_value=spend_ok)
         add_points = AsyncMock()
@@ -125,6 +139,7 @@ class RerollSafeWifeTests(unittest.IsolatedAsyncioTestCase):
                 '_set_card': set_card,
                 '_safe_send': safe_send,
                 '_send_daily_wife': send_daily,
+                '_send_daily_pgr_wife': send_pgr,
                 '_reroll_cost': lambda: 10,
                 'Bot': object,
                 'Event': object,
@@ -135,6 +150,7 @@ class RerollSafeWifeTests(unittest.IsolatedAsyncioTestCase):
             'save': save,
             'safe_send': safe_send,
             'send_daily': send_daily,
+            'send_pgr': send_pgr,
             'set_card': set_card,
             'spend': spend,
             'add_points': add_points,
@@ -174,6 +190,38 @@ class RerollSafeWifeTests(unittest.IsolatedAsyncioTestCase):
 
         deletes = mocks['save'].await_args.kwargs['deletes']
         self.assertEqual(deletes, [('wives', USER)])
+
+    async def test_wife_from_other_game_is_rerolled_in_same_pool(self) -> None:
+        # 用户持有的是异环老婆时，「换老婆」必须能换掉它，并仍在异环池里重抽，
+        # 而不是查鸣潮池回一句「你今天还没有老婆」。
+        context: dict[str, dict[str, object]] = {
+            'nte_wives': {USER: {'name': '早雾'}},
+            'safe_wives': {},
+        }
+        namespace, mocks = self._build([context, context])
+
+        await namespace['_send_reroll_wife'](object(), _ev())
+
+        mocks['spend'].assert_awaited_once()
+        deletes = mocks['save'].await_args.kwargs['deletes']
+        self.assertEqual(deletes, [('nte_wives', USER)])
+        mocks['send_daily'].assert_awaited_once()
+        self.assertEqual(mocks['send_daily'].await_args.args[2], 'nte')
+        mocks['send_pgr'].assert_not_awaited()
+
+    async def test_pgr_wife_is_rerolled_through_pgr_flow(self) -> None:
+        context: dict[str, dict[str, object]] = {
+            'pgr_wives': {USER: {'name': '露西亚'}},
+            'safe_wives': {},
+        }
+        namespace, mocks = self._build([context, context])
+
+        await namespace['_send_reroll_wife'](object(), _ev())
+
+        deletes = mocks['save'].await_args.kwargs['deletes']
+        self.assertEqual(deletes, [('pgr_wives', USER)])
+        mocks['send_pgr'].assert_awaited_once()
+        mocks['send_daily'].assert_not_awaited()
 
     async def test_points_are_refunded_when_state_changed_before_delete(self) -> None:
         # 扣费与删除之间老婆被抢走：必须退分，且不能把补偿记录也一并删掉（那是人家的新老婆）
