@@ -62,6 +62,9 @@ class NteRosterTests(unittest.TestCase):
                 '小吱',
                 '伊洛伊',
                 '真红',
+                '绘莉',
+                '妮夏',
+                '曳尔沐',
             },
         )
 
